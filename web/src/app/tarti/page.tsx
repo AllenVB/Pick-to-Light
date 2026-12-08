@@ -20,7 +20,7 @@ interface Islem extends TartiSonucu {
  * Tartı & Sayım (yönetici).
  *
  * Paketi tartıya koy → kamera ürünü tanır → tartıdaki gram ürünün birim ağırlığına bölünür
- * (20 g ÷ 2 g vida = 10 adet) → "Stoktan azalt" deyince o adet stoktan düşer (mal kabulde "Stoğa ekle").
+ * (50 g ÷ 5 g somun = 10 adet) → "Stoktan azalt" deyince o adet stoktan düşer (mal kabulde "Stoğa ekle").
  * Tartı değeri, seçilen kutunun baskülünden canlı gelir; tartı yoksa gram elle girilir.
  */
 export default function TartiSayimSayfasi() {
@@ -119,7 +119,7 @@ export default function TartiSayimSayfasi() {
         <h1 className="baslik mt-1">Tartı &amp; Sayım</h1>
         <p className="mt-1 text-sm text-slate-400">
           Paketi tartıya koyun: kamera ürünü tanır, tartıdaki gram ürünün birim ağırlığına bölünür ve adet bulunur.
-          Örnek: 20 g ÷ 2 g (vida) = 10 adet. Onaylayınca stoktan düşer.
+          Örnek: 50 g ÷ 5 g (somun) = 10 adet. Onaylayınca stoktan düşer.
         </p>
       </header>
 

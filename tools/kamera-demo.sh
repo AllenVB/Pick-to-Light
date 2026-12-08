@@ -2,14 +2,14 @@
 # ─────────────────────────────────────────────────────────────────────────────
 #  Kamera + karışık kutu demosu hazırlığı (tekrar çalıştırılabilir, mevcut kaydı bozmaz)
 #
-#    1) "Civata M6" (10 g), "Somun M6" (5 g) ve "Vida M4" (2 g) ürünlerini ekler / ağırlıklarını düzeltir
-#    2) K-06 kutusunu açar: ana ürün civata (100 adet) + bölmeler: K-06-S somun (100), K-06-V vida (200)
-#    3) Görüntü servisi sanal sahnede çalışıyorsa üç ürünü de öğretir
+#    1) "Civata M6" (10 g) ve "Somun M6" (5 g) ürünlerini ekler / ağırlıklarını düzeltir
+#    2) K-01 kutusunu açar: ana ürün civata (100 adet) + bölme K-01-S somun (100)
+#    3) Profil yoksa iki ürünü sanal sahnede öğretir (gerçek kamerayla öğretilmiş profillere dokunmaz)
 #
 #  Kullanım:   PTL_API=http://localhost:4000 bash tools/kamera-demo.sh
 #  Sonra:      bash tools/kamera-demo.sh senaryo   → "Somun M6 × 5" siparişi verir ve sonucu gösterir
 #              bash tools/kamera-demo.sh yanlis    → Civata istenirken kamera somun görürse ne olur
-#              bash tools/kamera-demo.sh tarti     → 10 vida tartıda: kamera vida der, 20 g ÷ 2 g = 10 adet, stoktan düşer
+#              bash tools/kamera-demo.sh tarti     → 10 somun tartıda: kamera somun der, 50 g ÷ 5 g = 10 adet, stoktan düşer
 #
 #  Not: Windows'ta curl.exe komut satırındaki Türkçe karakterleri bozar; bu yüzden gönderilen
 #  adlar ASCII'dir (Civata M6, Somun M6).
@@ -60,7 +60,6 @@ urun_kimligi() {
 urunleri_al() {
   CIVATA=$(urun_kimligi "CIV-M6" "Civata M6" 10)
   SOMUN=$(urun_kimligi "SOM-M6" "Somun M6" 5)
-  VIDA=$(urun_kimligi "VID-M4" "Vida M4" 2)
 }
 
 # Kutuda ürünün bölmesi yoksa ekler (ana ürün de bir bölme sayılır).
@@ -78,22 +77,21 @@ bolme_ekle() {
 hazirla() {
   baslik "Ürünler"
   urunleri_al
-  [ -z "$CIVATA" ] || [ -z "$SOMUN" ] || [ -z "$VIDA" ] && { hata "Ürünler oluşturulamadı."; exit 1; }
-  bilgi "Civata M6 (id $CIVATA, 10 g) · Somun M6 (id $SOMUN, 5 g) · Vida M4 (id $VIDA, 2 g)"
+  [ -z "$CIVATA" ] || [ -z "$SOMUN" ] && { hata "Ürünler oluşturulamadı."; exit 1; }
+  bilgi "Civata M6 (id $CIVATA, 10 g) · Somun M6 (id $SOMUN, 5 g)"
 
-  baslik "Karışık kutu K-06"
-  KUTU=$(ist "$API/api/kutular" | js "next((k['id'] for k in d if k['kod']=='K-06'), '')")
+  baslik "Kutu K-01"
+  KUTU=$(ist "$API/api/kutular" | js "next((k['id'] for k in d if k['kod']=='K-01'), '')")
   if [ -z "$KUTU" ]; then
     KUTU=$(ist -X POST "$API/api/kutular" \
-      -d "{\"kod\":\"K-06\",\"urunId\":$CIVATA,\"cihazMac\":\"A0:B1:C2:D3:E4:06\",\"rafKonumu\":\"C1-R1\",\"baslangicStogu\":100}" | js "d['id']")
-    [ -z "$KUTU" ] && { hata "K-06 oluşturulamadı."; exit 1; }
-    basarili "K-06 oluşturuldu (ana ürün: Civata M6, 100 adet)"
+      -d "{\"kod\":\"K-01\",\"urunId\":$CIVATA,\"cihazMac\":\"A0:B1:C2:D3:E4:01\",\"rafKonumu\":\"C1-R1\",\"baslangicStogu\":100}" | js "d['id']")
+    [ -z "$KUTU" ] && { hata "K-01 oluşturulamadı."; exit 1; }
+    basarili "K-01 oluşturuldu (ana ürün: Civata M6, 100 adet)"
   else
-    bilgi "K-06 zaten var (id $KUTU)"
+    bilgi "K-01 zaten var (id $KUTU)"
   fi
 
-  bolme_ekle "$KUTU" "K-06-S" "$SOMUN" 100 "Somun M6"
-  bolme_ekle "$KUTU" "K-06-V" "$VIDA" 200 "Vida M4"
+  bolme_ekle "$KUTU" "K-01-S" "$SOMUN" 100 "Somun M6"
 
   ogret
 }
@@ -111,22 +109,29 @@ ogret() {
 
   # Öğretme sanal sahnede yapılır: kaynak sanal sahneye alınır. Gerçek parçalarla öğretmek için
   # Kamera & Tanıma sayfasında "Tarayıcı kamerası"nı seçip ürünleri kameraya gösterin.
+  # Gerçek kamerayla öğretilmiş profile sanal örnek eklemek tanımayı bozar: profil varsa dokunulmaz.
+  local mevcut
+  mevcut=$(curl -s "$VISION/profiller" | js "sum(1 for p in d if p['urunId'] in ($CIVATA, $SOMUN))")
+  if [ "${mevcut:-0}" -ge 2 ]; then
+    bilgi "Civata ve Somun profilleri zaten öğretilmiş; yeniden öğretilmedi."
+    return
+  fi
   curl -s -X POST "$VISION/kaynak" -H 'Content-Type: application/json' -d '{"tip":"sim"}' > /dev/null
   for tur in 1 2 3 4; do
-    for tip in civata somun vida; do
-      case "$tip" in civata) id=$CIVATA; ad="Civata M6" ;; somun) id=$SOMUN; ad="Somun M6" ;; *) id=$VIDA; ad="Vida M4" ;; esac
+    for tip in civata somun; do
+      case "$tip" in civata) id=$CIVATA; ad="Civata M6" ;; *) id=$SOMUN; ad="Somun M6" ;; esac
       curl -s -X POST "$VISION/sim/sahne" -H 'Content-Type: application/json' -d "{\"nesneler\":[{\"tip\":\"$tip\",\"adet\":$((1 + tur % 3))}]}" > /dev/null
       curl -s -X POST "$VISION/ogret/$id" -H 'Content-Type: application/json' -d "{\"ad\":\"$ad\"}" > /dev/null
     done
   done
   curl -s -X POST "$VISION/sim/sahne" -H 'Content-Type: application/json' -d '{"nesneler":[]}' > /dev/null
-  basarili "Civata, somun ve vida öğretildi: $(curl -s "$VISION/profiller" | js "', '.join(p['ad']+' ('+str(p['ornekSayisi'])+' örnek)' for p in d)")"
+  basarili "Civata ve somun öğretildi: $(curl -s "$VISION/profiller" | js "', '.join(p['ad']+' ('+str(p['ornekSayisi'])+' örnek)' for p in d)")"
 }
 
 kimlikler() {
   urunleri_al
-  KUTU=$(ist "$API/api/kutular" | js "next((k['id'] for k in d if k['kod']=='K-06'), '')")
-  [ -z "$KUTU" ] && { hata "K-06 yok. Önce: bash tools/kamera-demo.sh"; exit 1; }
+  KUTU=$(ist "$API/api/kutular" | js "next((k['id'] for k in d if k['kod']=='K-01'), '')")
+  [ -z "$KUTU" ] && { hata "K-01 yok. Önce: bash tools/kamera-demo.sh"; exit 1; }
 }
 
 siparis_ver() {
@@ -169,18 +174,18 @@ case "$komut" in
   ogret)   urunleri_al; ogret ;;
   tarti)
     kimlikler
-    baslik "Tartı & sayım: 10 vida paketi"
+    baslik "Tartı & sayım: 10 somun paketi"
     curl -s -X POST "$VISION/kaynak" -H 'Content-Type: application/json' -d '{"tip":"sim"}' > /dev/null
-    curl -s -X POST "$VISION/sim/sahne" -H 'Content-Type: application/json' -d '{"nesneler":[{"tip":"vida","adet":10}]}' > /dev/null
+    curl -s -X POST "$VISION/sim/sahne" -H 'Content-Type: application/json' -d '{"nesneler":[{"tip":"somun","adet":10}]}' > /dev/null
     sleep 3
-    ONCE=$(ist "$API/api/kutular" | js "next((b['adet'] for k in d for b in (k.get('bolmeler') or []) if b['urunId']==$VIDA), '')")
+    ONCE=$(ist "$API/api/kutular" | js "next((b['adet'] for k in d for b in (k.get('bolmeler') or []) if b['urunId']==$SOMUN), '')")
     TANI=$(curl -s "$VISION/tani")
     URUN=$(echo "$TANI" | js "d['baskin']['urunAdi'] if d['baskin'] else ''")
     bilgi "kamera: ${URUN:-tanınmadı} ($(echo "$TANI" | js "d['toplamAdet']") parça görünüyor)"
-    GRAM=20
-    ADET=$(python3 -c "print(round($GRAM / 2))")
-    bilgi "tartı: ${GRAM} g ÷ 2 g (vida) = ${ADET} adet"
-    SONUC=$(ist -X POST "$API/api/stok/tarti/azalt" -d "{\"urunId\":$VIDA,\"adet\":$ADET,\"agirlikG\":$GRAM}")
+    GRAM=50
+    ADET=$(python3 -c "print(round($GRAM / 5))")
+    bilgi "tartı: ${GRAM} g ÷ 5 g (somun) = ${ADET} adet"
+    SONUC=$(ist -X POST "$API/api/stok/tarti/azalt" -d "{\"urunId\":$SOMUN,\"adet\":$ADET,\"agirlikG\":$GRAM}")
     echo "$SONUC" | PYTHONIOENCODING=utf-8 python3 -c "
 import sys, json
 d = json.load(sys.stdin)

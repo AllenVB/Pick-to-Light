@@ -102,7 +102,7 @@ export async function tokenAl(kullanici = "admin", parola = "admin123") {
   return token;
 }
 
-export async function kutulariCevrimiciBekle(token: string, enAz = 3, saniye = 30) {
+export async function kutulariCevrimiciBekle(token: string, enAz = 1, saniye = 30) {
   const bitis = Date.now() + saniye * 1000;
   while (Date.now() < bitis) {
     const yanit = await fetch(`${API}/api/kutular`, { headers: { Authorization: `Bearer ${token}` } });
@@ -111,6 +111,18 @@ export async function kutulariCevrimiciBekle(token: string, enAz = 3, saniye = 3
     await new Promise((r) => setTimeout(r, 1000));
   }
   throw new Error("Kutular çevrimiçi olmadı — kutu simülatörü çalışıyor mu?");
+}
+
+/** Ürünün bulunduğu stok bölmesini SKU ile bulur (ör. CIV-M6 → K-01, SOM-M6 → K-01-S). */
+export async function bolmeBul(token: string, sku: string) {
+  const baslik = { Authorization: `Bearer ${token}` };
+  const urunId = Number(await urunIdBul(token, sku));
+  const kutular = (await (await fetch(`${API}/api/kutular`, { headers: baslik })).json()) as
+    { bolmeler?: { id: number; kod: string; urunId: number }[] }[];
+  const bolme = kutular.flatMap((k) => k.bolmeler ?? []).find((b) => b.urunId === urunId);
+
+  if (!bolme) throw new Error(`Bölme bulunamadı: ${sku}`);
+  return bolme;
 }
 
 /** SKU'dan ürün kimliğini bulur; seçim kutusunda option value olarak kullanılır. */

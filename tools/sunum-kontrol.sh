@@ -82,30 +82,22 @@ if [ "${1:-}" = "hazirla" ]; then
   # Paketleme kuyruğu: test/demo kalıntısı toplanmış siparişler boşaltılır (yönetici istisnası, "Demo temizligi")
   PTL_API="$API" bash "$(dirname "$0")/paketleme-demo.sh" temizle 2>&1 | sed 's/\[[0-9;]*m//g'
 
-  PTL_API="$API" PTL_WEB="$WEB" bash "$(dirname "$0")/demo.sh" hazirla > /dev/null 2>&1 && tamam "K-01…K-05 stokları demo değerlerine çekildi, alarmlar okundu"
-
-  K6=$(ist "$API/api/kutular" | js "next((k['id'] for k in d if k['kod']=='K-06'), '')")
-  if [ -n "$K6" ]; then
-    # Demo stokları ürün adına göre: Civata 100 · Somun 100 · Vida 200
-    for u in $(ist "$API/api/kutular" | js "' '.join(str(b['id'])+':'+str({'Civata M6':100,'Somun M6':100,'Vida M4':200}.get(b['urunAdi'],50)) for k in d if k['id']==$K6 for b in (k.get('bolmeler') or []))"); do
-      ist -X POST "$API/api/stok/${u%%:*}/sayim" -d "{\"yeniAdet\":${u##*:},\"aciklama\":\"Demo hazirligi\"}" > /dev/null
-    done
-    tamam "K-06 karışık kutu: Civata 100 · Somun 100 · Vida 200"
-  fi
+  PTL_API="$API" PTL_WEB="$WEB" bash "$(dirname "$0")/demo.sh" hazirla > /dev/null 2>&1 && tamam "Civata M6 / Somun M6 stokları demo değerlerine çekildi, alarmlar okundu"
 fi
 
 baslik "Kutular ve stok"
 ist "$API/api/kutular" | python3 -c "
 import sys, json
-BEKLENEN = {'K-01': 30, 'K-02': 6, 'K-03': 2, 'K-04': 14, 'K-05': 40}
+BEKLENEN = {'Civata M6': 30, 'Somun M6': 12}
 kutular = json.load(sys.stdin)
 sorun = 0
 cevrimdisi = [k['kod'] for k in kutular if k['baglantiDurumu'] != 'Online']
 print('  OK' if not cevrimdisi else '  CEVRIMDISI: ' + ', '.join(cevrimdisi))
 for k in kutular:
-    b = BEKLENEN.get(k['kod'])
-    if b is not None and k['adet'] != b:
-        print(f\"  FARK: {k['kod']} stok {k['adet']} (demo değeri {b})\"); sorun = 1
+    for x in k.get('bolmeler') or []:
+        b = BEKLENEN.get(x['urunAdi'])
+        if b is not None and x['adet'] != b:
+            print(f\"  FARK: {x['kod']} {x['urunAdi']} stok {x['adet']} (demo değeri {b})\"); sorun = 1
     if k.get('bolmeler'):
         stoklar = {x['urunAdi']: x['adet'] for x in k['bolmeler']}
         print(f\"  KARISIK: {k['kod']} \" + ', '.join(f'{a}={n}' for a, n in stoklar.items()))

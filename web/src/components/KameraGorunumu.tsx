@@ -7,10 +7,9 @@ import { vision, type FotografKaydi, type FotografSonucu, type SahneNesnesi, typ
 import { useToast } from "@/components/Toast";
 
 const SAHNELER: { ad: string; nesneler: SahneNesnesi[] }[] = [
-  { ad: "10 vida", nesneler: [{ tip: "vida", adet: 10 }] },
   { ad: "3 civata", nesneler: [{ tip: "civata", adet: 3 }] },
   { ad: "4 somun", nesneler: [{ tip: "somun", adet: 4 }] },
-  { ad: "Karışık", nesneler: [{ tip: "vida", adet: 4 }, { tip: "civata", adet: 2 }, { tip: "somun", adet: 3 }] },
+  { ad: "Karışık", nesneler: [{ tip: "civata", adet: 2 }, { tip: "somun", adet: 3 }] },
   { ad: "Boş masa", nesneler: [] },
 ];
 
@@ -130,6 +129,23 @@ export function KameraGorunumu({ saglik, tani, yenile, dondurulmus }: {
     }
   }
 
+  // Sunucu "zemin dolu" dediyse (ör. sabit boş kaplar) kullanıcı bilerek yine de kalibre edebilir.
+  const [zeminDolu, setZeminDolu] = useState(false);
+
+  /** Boş zemini referans alır (ışık ve zemin farkını daha iyi ayırır) ya da referansı kaldırır. */
+  async function zeminKalibrasyonu(sil: boolean, zorla = false) {
+    try {
+      const sonuc = sil ? await vision.zeminKalibrasyonuSil() : await vision.zeminKalibreEt(zorla);
+      if (!sonuc) { toast("Görüntü servisine ulaşılamadı.", "hata"); return; }
+      toast(sil ? "Zemin kalibrasyonu kaldırıldı." : "Boş zemin referans olarak kaydedildi.", "basari");
+      setZeminDolu(false);
+      yenile();
+    } catch (h) {
+      if (h instanceof Error && h.message.startsWith("Zemin boş değil")) setZeminDolu(true);
+      toast(h instanceof Error ? h.message : "Zemin kalibrasyonu başarısız.", "hata");
+    }
+  }
+
   async function sahne(nesneler: SahneNesnesi[]) {
     try {
       await vision.simSahne(nesneler);
@@ -166,6 +182,26 @@ export function KameraGorunumu({ saglik, tani, yenile, dondurulmus }: {
               </button>
             );
           })}
+        </div>
+      )}
+
+      {bagli && (
+        <div className="flex flex-wrap items-center gap-2" data-test="zemin-kalibrasyonu">
+          <button className="dugme-ikincil dugme-kucuk" onClick={() => zeminKalibrasyonu(false)}
+            data-test="zemin-kalibre-et">Boş zemini kalibre et</button>
+          {zeminDolu && (
+            <button className="dugme-ikincil dugme-kucuk" onClick={() => zeminKalibrasyonu(false, true)}
+              data-test="zemin-zorla">Görünenler sadece boş kaplar: yine de kalibre et</button>
+          )}
+          {saglik?.zeminKalibreli && (
+            <button className="dugme-ikincil dugme-kucuk" onClick={() => zeminKalibrasyonu(true)}
+              data-test="zemin-kalibrasyon-sil">Kalibrasyonu kaldır</button>
+          )}
+          <span className="ipucu">
+            {saglik?.zeminKalibreli
+              ? "Zemin kalibreli. Kamera ya da ışık değişirse yeniden kalibre edin."
+              : "İsteğe bağlı: zemin boşken bir kez kalibre etmek tanımayı güçlendirir."}
+          </span>
         </div>
       )}
 

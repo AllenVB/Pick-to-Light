@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # ─────────────────────────────────────────────────────────────────────────────
-#  Paket doğrulama ve paketleme demosu (önce bash tools/kamera-demo.sh ile ürünler ve K-06 hazır olmalı)
+#  Paket doğrulama ve paketleme demosu (Civata M6 ve Somun M6, K-01 kutusunda)
 #
-#    bash tools/paketleme-demo.sh hazirla         10 vida + 4 somun siparişini toplanmış (TAMAMLANDI) hale getirir ve masaya
+#    bash tools/paketleme-demo.sh hazirla         4 civata + 4 somun siparişini toplanmış (TAMAMLANDI) hale getirir ve masaya
 #                                                  doğru paketi koyar; Paketleme sayfasından elle doğrulayıp paketleyebilirsiniz
 #    bash tools/paketleme-demo.sh dogru           aynısı + API ile doğrular, onaylar ve paketler → ONAY
-#    bash tools/paketleme-demo.sh hatali eksik    2 vida eksik pakete konur → hata mesajı, paketlenmez
-#    bash tools/paketleme-demo.sh hatali yanlis   pakete siparişte olmayan 2 civata girer → yanlış ürün hatası
+#    bash tools/paketleme-demo.sh hatali eksik    2 civata eksik pakete konur → hata mesajı, paketlenmez
+#    bash tools/paketleme-demo.sh hatali fazla    pakete fazladan 2 somun girer → fazla ürün hatası
 #    bash tools/paketleme-demo.sh hatali agirlik  sayım doğru ama tartı 7 g fazla → ağırlık hatası
 #    bash tools/paketleme-demo.sh temizle         paketlenmeyi bekleyen tüm siparişleri "demo temizliği" gerekçesiyle paketler
 #                                                  (kuyruğu boşaltır; yönetici istisnası olarak kayda geçer)
 #
-#  Beklenen ağırlık: 10 × 2 g (vida) + 4 × 5 g (somun) = 40 g. Görüntü kaynağı sanal sahneye alınır.
+#  Beklenen ağırlık: 4 × 10 g (civata) + 4 × 5 g (somun) = 60 g. Görüntü kaynağı sanal sahneye alınır.
 #  Windows'ta curl.exe komut satırındaki Türkçe karakterleri bozar; gönderilen metinler ASCII'dir.
 # ─────────────────────────────────────────────────────────────────────────────
 set -uo pipefail
@@ -44,17 +44,17 @@ sahne() { curl -s -X POST "$VISION/sim/sahne" -H 'Content-Type: application/json
 
 # ── Toplanmış sipariş hazırla ──
 hazirla() {
-  baslik "Sipariş hazırlanıyor: 10 vida + 4 somun (K-06 karışık kutu)"
+  baslik "Sipariş hazırlanıyor: 4 civata + 4 somun (K-01 kutusu)"
   curl -s -X POST "$VISION/kaynak" -H 'Content-Type: application/json' -d '{"tip":"sim"}' > /dev/null
   sahne '{"nesneler":[]}'
 
-  VIDA=$(ist "$API/api/urunler" | js "next((u['id'] for u in d if u['sku']=='VID-M4'), '')")
+  CIVATA=$(ist "$API/api/urunler" | js "next((u['id'] for u in d if u['sku']=='CIV-M6'), '')")
   SOMUN=$(ist "$API/api/urunler" | js "next((u['id'] for u in d if u['sku']=='SOM-M6'), '')")
-  [ -z "$VIDA" ] || [ -z "$SOMUN" ] && { hata "Vida/Somun ürünleri yok. Önce: bash tools/kamera-demo.sh"; exit 1; }
+  [ -z "$CIVATA" ] || [ -z "$SOMUN" ] && { hata "Civata M6 / Somun M6 ürünleri yok."; exit 1; }
 
   NO="PKT-$(date +%H%M%S)"
   ID=$(ist -X POST "$API/api/siparisler" \
-    -d "{\"siparisNo\":\"$NO\",\"kalemler\":[{\"urunId\":$VIDA,\"miktar\":10},{\"urunId\":$SOMUN,\"miktar\":4}]}" | js "d['id']")
+    -d "{\"siparisNo\":\"$NO\",\"kalemler\":[{\"urunId\":$CIVATA,\"miktar\":4},{\"urunId\":$SOMUN,\"miktar\":4}]}" | js "d['id']")
   [ -z "$ID" ] && { hata "Sipariş oluşturulamadı."; exit 1; }
   ist -X POST "$API/api/siparisler/$ID/baslat" > /dev/null
 
@@ -71,12 +71,11 @@ hazirla() {
   basarili "$NO toplandı (TAMAMLANDI): paketlenmeyi bekliyor"
 }
 
-# Paket masaya konur: vida / somun / civata adetleri
+# Paket masaya konur: civata / somun adetleri
 paket_koy() {
-  local vida="$1" somun="$2" civata="${3:-0}" liste=""
-  [ "$vida" -gt 0 ] && liste="{\"tip\":\"vida\",\"adet\":$vida}"
+  local civata="$1" somun="$2" liste=""
+  [ "$civata" -gt 0 ] && liste="{\"tip\":\"civata\",\"adet\":$civata}"
   [ "$somun" -gt 0 ] && liste="${liste:+$liste,}{\"tip\":\"somun\",\"adet\":$somun}"
-  [ "$civata" -gt 0 ] && liste="${liste:+$liste,}{\"tip\":\"civata\",\"adet\":$civata}"
   sahne "{\"nesneler\":[$liste]}"
   sleep 3   # görüntü servisi birkaç kare biriktirip sayımı oturtsun
 }
@@ -117,15 +116,15 @@ case "$komut" in
     ;;
   hazirla)
     hazirla
-    paket_koy 10 4
-    bilgi "Masaya doğru paket konuldu (10 vida + 4 somun = 40 g)."
-    bilgi "Paketleme sayfasında $NO seçin, gramı 40 girin, Doğrula → Onayla ve paketle."
+    paket_koy 4 4
+    bilgi "Masaya doğru paket konuldu (4 civata + 4 somun = 60 g)."
+    bilgi "Paketleme sayfasında $NO seçin, gramı 60 girin, Doğrula → Onayla ve paketle."
     ;;
   dogru)
     hazirla
-    paket_koy 10 4
-    baslik "Doğrulama: 10 vida + 4 somun, tartı 40 g"
-    CIKTI=$(dogrula "$NO" 40); echo "$CIKTI" | grep -v '^DOGRULAMA_ID='
+    paket_koy 4 4
+    baslik "Doğrulama: 4 civata + 4 somun, tartı 60 g"
+    CIKTI=$(dogrula "$NO" 60); echo "$CIKTI" | grep -v '^DOGRULAMA_ID='
     DID=$(echo "$CIKTI" | sed -n 's/^DOGRULAMA_ID=//p')
     baslik "Paketleme"
     ist -X POST "$API/api/siparisler/$NO/paketle" -d "{\"dogrulamaId\":${DID:-null}}" | js "'  ' + d['siparisNo'] + ' → ' + d['durum'] + ' (' + str(d['paketleyenAdi']) + ')' if 'durum' in d else '  hata: ' + str(d.get('detail'))"
@@ -134,10 +133,10 @@ case "$komut" in
     hazirla
     tur="${2:-eksik}"
     case "$tur" in
-      eksik)   paket_koy 8 4;      gram=36; baslik "Hatalı paket: 2 vida eksik, tartı 36 g" ;;
-      yanlis)  paket_koy 10 4 2;   gram=60; baslik "Hatalı paket: siparişte olmayan 2 civata girmiş, tartı 60 g" ;;
-      agirlik) paket_koy 10 4;     gram=47; baslik "Hatalı paket: sayım doğru ama tartı 47 g" ;;
-      *) hata "Bilinmeyen tür: $tur (eksik | yanlis | agirlik)"; exit 1 ;;
+      eksik)   paket_koy 2 4;      gram=40; baslik "Hatalı paket: 2 civata eksik, tartı 40 g" ;;
+      fazla)   paket_koy 4 6;      gram=70; baslik "Hatalı paket: fazladan 2 somun girmiş, tartı 70 g" ;;
+      agirlik) paket_koy 4 4;      gram=67; baslik "Hatalı paket: sayım doğru ama tartı 67 g" ;;
+      *) hata "Bilinmeyen tür: $tur (eksik | fazla | agirlik)"; exit 1 ;;
     esac
     dogrula "$NO" "$gram" | grep -v '^DOGRULAMA_ID='
     baslik "Paketlemeyi dene"

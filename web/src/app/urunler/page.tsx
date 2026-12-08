@@ -112,13 +112,13 @@ export default function UrunlerSayfasi() {
             <div>
               <label className="etiket">SKU</label>
               <input className="girdi mt-1" value={form.sku} disabled={duzenlenen !== "yeni"}
-                onChange={(e) => setForm({ ...form, sku: e.target.value })} placeholder="KBL-3M" />
+                onChange={(e) => setForm({ ...form, sku: e.target.value })} placeholder="CIV-M8" />
               {duzenlenen !== "yeni" && <p className="mt-1 text-[11px] text-slate-500">SKU değiştirilemez</p>}
             </div>
             <div>
               <label className="etiket">Ad</label>
               <input className="girdi mt-1" value={form.ad}
-                onChange={(e) => setForm({ ...form, ad: e.target.value })} placeholder="Kablo 3 m" />
+                onChange={(e) => setForm({ ...form, ad: e.target.value })} placeholder="Civata M8" />
             </div>
             <div>
               <label className="etiket">Birim ağırlık (g)</label>

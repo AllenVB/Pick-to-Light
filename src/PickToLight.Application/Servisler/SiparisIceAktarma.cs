@@ -12,9 +12,9 @@ namespace PickToLight.Application.Servisler;
 /// Beklenen biçim (başlık satırı isteğe bağlı):
 /// <code>
 /// siparisNo;sku;miktar
-/// SIP-2026-001;KBL-2M;3
-/// SIP-2026-001;ESP-32;1
-/// SIP-2026-002;LED-RGB;10
+/// SIP-2026-001;CIV-M6;3
+/// SIP-2026-001;SOM-M6;3
+/// SIP-2026-002;SOM-M6;10
 /// </code>
 /// Ayraç olarak noktalı virgül, virgül veya sekme kabul edilir (Excel'in Türkçe
 /// yerel ayarında CSV noktalı virgülle kaydedilir).

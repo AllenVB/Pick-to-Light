@@ -13,7 +13,7 @@ using MQTTnet.Protocol;
 //  ekrana rengi basar ve bir süre sonra teyit mesajı döner.
 //
 //  Kullanım:
-//    dotnet run --project tools/KutuSimulatoru -- --kutu 1,2,3,4 --sunucu localhost
+//    dotnet run --project tools/KutuSimulatoru -- --kutu 1 --sunucu localhost
 //    dotnet run --project tools/KutuSimulatoru -- --kutu 1 --otomatik-teyit false
 //
 //  Baskül (kutunun altındaki HX711): her sanal kutu bir içerik ağırlığı tutar, düzenli
@@ -548,7 +548,7 @@ static Ayarlar ArgumanlariOku(string[] args)
     return new Ayarlar(
         Sunucu: Deger("sunucu", Environment.GetEnvironmentVariable("MQTT_SUNUCU") ?? "localhost"),
         Port: int.Parse(Deger("port", "1883")),
-        KutuIdleri: Deger("kutu", "1,2,3,4,5").Split(',', StringSplitOptions.RemoveEmptyEntries)
+        KutuIdleri: Deger("kutu", "1").Split(',', StringSplitOptions.RemoveEmptyEntries)
             .Select(long.Parse).ToArray(),
         OtomatikTeyit: !string.Equals(Deger("otomatik-teyit", "true"), "false", StringComparison.OrdinalIgnoreCase),
         TeyitGecikmesiMs: int.Parse(Deger("gecikme", "2000")),

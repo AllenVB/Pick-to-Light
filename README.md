@@ -66,7 +66,7 @@ dotnet run --project src/PickToLight.Api
 ```
 
 Şema, uygulama açılışında otomatik migrate edilir ve demo verisi yüklenir
-(5 ürün, 5 kutu, 2 kullanıcı).
+(Civata M6 ve Somun M6: K-01 kutusu + K-01-S bölmesi, 2 kullanıcı).
 
 ### 3. Arayüz
 
@@ -136,7 +136,7 @@ Baskül kutu **içeriğinin** gramını ölçer; adet = gram ÷ ürünün birim 
 ### Kamera (görüntü işleme) ve karışık kutu
 
 Kamera **hangi ürünün alındığını** tanır, baskül gram düşüşünü o ürünün birim ağırlığına böler:
-civata 10 g, somun 5 g, vida 2 g → 20 g düşüş = 2 civata **ya da** 4 somun **ya da** 10 vida.
+civata 10 g, somun 5 g → 20 g düşüş = 2 civata **ya da** 4 somun.
 
 - **Görüntü servisi** (`vision/`, Python + OpenCV, port 5100): düz zemindeki nesneleri ayırır; renk, delik, en-boy
   oranı ve boyutla tanır. Eğitim verisi gerekmez; ürün kameraya gösterilip **Kamera & Tanıma** sayfasından öğretilir
@@ -147,7 +147,7 @@ civata 10 g, somun 5 g, vida 2 g → 20 g düşüş = 2 civata **ya da** 4 somun
   kamera **tarayıcıdan** açılabilir: *Kamera & Tanıma* sayfasında **Tarayıcı kamerası**nı seçince tarayıcının izin penceresi
   çıkar, kareler görüntü servisine gönderilir (`POST /kare`) ve backend teyitte aynı kareyi kullanır. Kaynak `POST /kaynak`
   ile (sim · tarayici · kamera:0) çalışırken değiştirilir. Kamera yalnızca ilgili sayfa açıkken çalışır.
-- **Tartı & Sayım** (yönetici): paketi tartıya koy → kamera ürünü tanır → gram ÷ birim ağırlık = adet (20 g ÷ 2 g vida = 10)
+- **Tartı & Sayım** (yönetici): paketi tartıya koy → kamera ürünü tanır → gram ÷ birim ağırlık = adet (50 g ÷ 5 g somun = 10)
   → **Stoktan azalt** / **Stoğa ekle**. Tartı kaynağı bir kutunun baskülü (önce *Tartıyı sıfırla*) ya da elle girilen gramdır;
   kamera karede kaç parça saydığını da gösterir, tartıdaki adetle uyuşmazsa uyarır. API: `POST /api/stok/tarti/azalt|ekle`.
 - **Teyit:** kamera sipariş edilen ürünü görürse adet o ürünün birim ağırlığından hesaplanır. **Başka bir ürün**
@@ -155,8 +155,8 @@ civata 10 g, somun 5 g, vida 2 g → 20 g düşüş = 2 civata **ya da** 4 somun
   ve `YanlisUrun` alarmı çıkar. Kamera kapalı ya da emin değilse sistem yalnızca baskülle, eskisi gibi çalışır.
 - **Kurulum:** `python -m venv vision\.venv` → `vision\.venv\Scripts\pip install -r vision/requirements.txt`.
   `sunum-baslat.cmd` servisi sanal sahneyle açar; gerçek kamera için önce `set VISION_KAYNAK=kamera:0`.
-- **Demo:** `bash tools/kamera-demo.sh` (Civata/Somun ürünleri, K-06 karışık kutusu, öğretme) →
-  `bash tools/kamera-demo.sh senaryo` (somun siparişi) · `... tarti` (10 vida tartılır, stoktan düşer) · `... yanlis` (simülatör `--kamera-urun somun` ile).
+- **Demo:** `bash tools/kamera-demo.sh` (Civata/Somun ürünleri, K-01 kutusu ve K-01-S bölmesi, öğretme) →
+  `bash tools/kamera-demo.sh senaryo` (somun siparişi) · `... tarti` (10 somun tartılır, stoktan düşer) · `... yanlis` (simülatör `--kamera-urun somun` ile).
 - **Sunum öncesi kontrol:** `bash tools/sunum-kontrol.sh` servisleri, kamerayı, kutuları ve demo stoklarını denetler; `bash tools/sunum-kontrol.sh hazirla` demo durumunu düzeltir (açık siparişleri iptal eder, stokları ve alarmları sıfırlar).
 - **Testler:** `cd vision && .venv\Scripts\python -m pytest` · doğruluk ölçümü: `.venv\Scripts\python olcum.py`.
 
@@ -175,7 +175,7 @@ Toplandı (TAMAMLANDI) → paket kameraya ve tartıya konur → DOĞRULA
 
 | Kontrol | Hata kodu | Örnek mesaj |
 |---|---|---|
-| Kamera ürün başına adet sayar | `EKSIK_URUN` / `FAZLA_URUN` | *Vida M4: 10 adet olmalı, kamera 8 adet görüyor (2 eksik).* |
+| Kamera ürün başına adet sayar | `EKSIK_URUN` / `FAZLA_URUN` | *Civata M6: 10 adet olmalı, kamera 8 adet görüyor (2 eksik).* |
 | Siparişte olmayan ürün | `YANLIS_URUN` | *Siparişte olmayan ürün var: Civata M6 (2 adet).* |
 | Tanınmayan nesne | `BILINMEYEN_NESNE` | *1 nesne tanınamadı: başka bir ürün ya da yabancı bir cisim olabilir.* |
 | Tartı: Σ adet × birim ağırlık ± tolerans | `AGIRLIK_UYUSMAZLIGI` | *Ağırlık beklenenden 7 g fazla: beklenen 40 g, ölçülen 47 g (tolerans ±1,2 g).* |

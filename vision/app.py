@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import threading
 import time
@@ -29,6 +30,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
+import donanim
 import kaynak as kaynak_modulu
 import tanima
 
@@ -44,8 +46,9 @@ FOTOGRAF_SAKLAMA = 12
 fotograf_kilidi = threading.Lock()
 kayit_kilidi = threading.Lock()
 durum_kilidi = threading.RLock()
+log = logging.getLogger(__name__)
 durum: dict = {"kaynak": None, "analizler": deque(maxlen=12), "calisiyor": True, "kaynaklar": {},
-               "kalite": [], "zeminler": {}}
+               "kalite": [], "netlik_dusuk": False, "zeminler": {}}
 
 
 def _aktif_kaynak():
@@ -113,17 +116,25 @@ def _analiz_dongusu():
             kaynak = durum["kaynak"]
             zemin = durum["zeminler"].get(kaynak.ad) if kaynak else None
             zemin = None if zemin is None else zemin.copy()
-        kare = kaynak.son_kare() if kaynak else None
-        if kare is not None:
-            t = tanima.tani(kare, depo, min_guven=MIN_GUVEN, zemin_bgr=zemin)
-            zaman = time.time()
-            sayac += 1
-            kalite = tanima.goruntu_kalitesi(kare, tanima.nesneleri_bul(kare, zemin_bgr=zemin)) if sayac % 5 == 1 else None
-            with durum_kilidi:
-                if durum["kaynak"] is kaynak:
-                    durum["analizler"].append({"zaman": zaman, "tespitler": t})
-                    if kalite is not None:
-                        durum["kalite"] = kalite
+        try:
+            kare = kaynak.son_kare() if kaynak else None
+            if kare is not None:
+                t = tanima.tani(kare, depo, min_guven=MIN_GUVEN, zemin_bgr=zemin)
+                zaman = time.time()
+                sayac += 1
+                kalite = netlik = None
+                if sayac % 5 == 1:   # kalite denetimi her karede gerekmez
+                    nesneler = tanima.nesneleri_bul(kare, zemin_bgr=zemin)
+                    kalite = tanima.goruntu_kalitesi(kare, nesneler)
+                    netlik = tanima.kare_netligi(kare, nesneler)
+                with durum_kilidi:
+                    if durum["kaynak"] is kaynak:
+                        durum["analizler"].append({"zaman": zaman, "tespitler": t})
+                        if kalite is not None:
+                            durum["kalite"] = kalite
+                            durum["netlik_dusuk"] = netlik is not None and netlik < tanima.OGRETME_MIN_NETLIK
+        except Exception:   # tek bir karedeki hata canlı analizi durdurmamalı
+            log.exception("Kare analizi başarısız; döngü sürüyor.")
         time.sleep(0.2)
 
 
@@ -144,10 +155,12 @@ async def omur(_: FastAPI):
         kapatilacaklar = list(durum["kaynaklar"].values())
     for k in kapatilacaklar:
         k.kapat()
+    donanim.baglanti.kes()
 
 
 app = FastAPI(title="Pick-to-Light Görüntü Tanıma", lifespan=omur)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.include_router(donanim.router)   # USB tartı köprüsü (/donanim)
 
 
 def _kare() -> np.ndarray:
@@ -179,6 +192,7 @@ def saglik():
         kaynak = durum["kaynak"]
         kaynak_adlari = sorted(durum["kaynaklar"])
         kalite = list(durum["kalite"])
+        netlik_dusuk = durum["netlik_dusuk"]
         zemin_kalibreli = kaynak.ad in durum["zeminler"]
     return {
         "durum": "hazir", "kaynak": kaynak.ad, "sanal": kaynak.ad == "sim",
@@ -189,16 +203,23 @@ def saglik():
         # Kurulum uyarıları: karanlik, patlak, duzensiz_isik, bulanik (boş = görüntü sağlıklı).
         "goruntuUyarilari": kalite,
         "zeminKalibreli": zemin_kalibreli,
+        # True ise öğretme reddedilir (görüntü öğretmek için yeterince net değil).
+        "netlikDusuk": netlik_dusuk,
     }
 
 
 @app.post("/kalibrasyon/zemin")
-def zemin_kalibre():
+def zemin_kalibre(zorla: bool = False):
     """Aktif kameranın mevcut boş zemin karesini referans olarak kaydeder (geriye uyumlu, opsiyonel)."""
     kaynak = _aktif_kaynak()
     kare = kaynak.son_kare() if kaynak is not None else None
     if kare is None:
         raise HTTPException(503, "Kameradan görüntü alınamıyor.")
+    # Zeminde nesne varken kalibre edilirse o nesneler "zemin" sayılıp bir daha görülmez.
+    # `zorla`: sahnede sabit duran boş kaplar nesne sanılabilir; kullanıcı onayıyla zemine dahil edilir.
+    bulunan = 0 if zorla else len(tanima.nesneleri_bul(kare))
+    if bulunan:
+        raise HTTPException(422, f"Zemin boş değil ({bulunan} nesne görünüyor). Parçaları kaldırıp tekrar deneyin.")
     with durum_kilidi:
         durum["zeminler"][kaynak.ad] = kare.copy()
         durum["analizler"].clear()
@@ -231,6 +252,7 @@ def kaynak_sec(istek: KaynakIstek):
         durum["kaynak"] = yeni
         durum["analizler"].clear()
         durum["kalite"] = []
+        durum["netlik_dusuk"] = False
         kaynak_adlari = sorted(durum["kaynaklar"])
     return {"kaynak": yeni.ad, "kaynaklar": kaynak_adlari}
 

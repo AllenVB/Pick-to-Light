@@ -40,6 +40,10 @@ export interface VisionSaglik {
   kameraSorunu?: "donuk" | "bekliyor" | null;
   /** Kurulum uyarıları (boş = sağlıklı): karanlik, patlak, duzensiz_isik, bulanik. */
   goruntuUyarilari?: string[];
+  /** Referans boş zemin kalibrasyonu etkin mi (servis yeniden başlayınca sıfırlanır). */
+  zeminKalibreli?: boolean;
+  /** True ise görüntü öğretme için yeterince net değil (servis öğretmeyi reddeder). */
+  netlikDusuk?: boolean;
   /** Seçilebilir görüntü kaynakları: sim, tarayici, kamera:0 ... */
   kaynaklar?: string[];
 }
@@ -68,6 +72,31 @@ export interface FotografKaydi {
   /** Kullanıcı tespit edilen adetleri düzelttiyse true. */
   duzeltildi: boolean;
   ozet: string;
+}
+
+/** Birkaç karenin medyanıyla oturmuş sahne sayımı. */
+export interface SahneSayimi {
+  urunler: { urunId: number; urunAdi: string; adet: number }[];
+  bilinmeyen: number;
+  nesneSayisi: number;
+  kararli: boolean;
+}
+
+/** USB'deki ESP32 tartısının durumu. */
+export interface DonanimDurumu {
+  kutuphaneVar: boolean;
+  bagli: boolean;
+  port: string | null;
+  baglantiHatasi: string | null;
+  portlar: { ad: string; aciklama: string; kartOlabilir: boolean }[];
+  simulasyon: boolean;
+  somun: number | null;
+  civata: number | null;
+  gram: number | null;
+  /** true yalnızca kart taze ve doğrulanmış bir ölçüm bildiriyorsa. */
+  gecerli: boolean;
+  sonVeriSn: number | null;
+  mesaj: string | null;
 }
 
 export type DogrulamaDurumu = "dogru" | "yanlis" | "taninmadi" | "bekliyor" | "belirsiz" | "ogretilmemis";
@@ -146,6 +175,15 @@ export const vision = {
   fotografKayitlari: (limit = 5) => cagir<FotografKaydi[]>(`/fotograf/kayitlar?limit=${limit}`),
   fotografKaydiUrl: (id: number) => `${VISION_URL}/fotograf/kayitlar/${id}.jpg`,
   dogrula: (urunId: number) => cagir<DogrulamaYaniti>(`/dogrula/${urunId}`, {}, 2000),
+  zeminKalibreEt: (zorla = false) =>
+    cagir<{ kalibreli: boolean }>(`/kalibrasyon/zemin${zorla ? "?zorla=true" : ""}`, { method: "POST" }, 8000),
+  sahneSayimi: () => cagir<SahneSayimi>("/sahne", {}, 4000),
+  donanim: () => cagir<DonanimDurumu>("/donanim", {}, 3000),
+  donanimBaglan: (port: string) =>
+    cagir<DonanimDurumu>("/donanim/baglan", { method: "POST", body: JSON.stringify({ port }) }, 8000),
+  donanimKes: () => cagir<DonanimDurumu>("/donanim/baglan", { method: "DELETE" }),
+  donanimDara: () => cagir<{ gonderildi: string }>("/donanim/dara", { method: "POST" }),
+  zeminKalibrasyonuSil: () => cagir<{ kalibreli: boolean }>("/kalibrasyon/zemin", { method: "DELETE" }),
   profiller: () => cagir<OgretilenProfil[]>("/profiller"),
   ogret: (urunId: number, ad: string) =>
     cagir<{ eklenenOrnek: number; toplamOrnek: number; cekimSayisi: number }>(`/ogret/${urunId}`, {

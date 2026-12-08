@@ -20,8 +20,9 @@ const YONERGE = [
 
 type Hazirlik = { ok: boolean; metin: string };
 
-function hazirlik(tani: TaniYaniti | null, bagli: boolean): Hazirlik {
+function hazirlik(tani: TaniYaniti | null, bagli: boolean, netlikDusuk: boolean): Hazirlik {
   if (!bagli) return { ok: false, metin: "Görüntü servisine ulaşılamıyor." };
+  if (netlikDusuk) return { ok: false, metin: "Görüntü bulanık: kamera odağını netleştirin ya da lensi temizleyin." };
   const n = tani?.tespitler.length ?? 0;
   if (n === 0) return { ok: false, metin: "Kamerada nesne yok. Ürünü kameranın önüne koyun." };
   return { ok: true, metin: n === 1 ? "1 nesne görünüyor, öğretmeye hazır." : `${n} nesne görünüyor; hepsi aynı ürün olmalı.` };
@@ -38,11 +39,12 @@ function durumEtiketi(cekim: number): { metin: string; sinif: string } {
  * ilerleme çubuğu hedefe ulaşınca ürün hazır. Yanlış çekim "Son çekimi geri al" ile silinir;
  * "Şu an kamerada" satırı öğretilenin tanınıp tanınmadığını anında gösterir.
  */
-export function OgretmeKarti({ urunler, profiller, tani, bagli, yenile }: {
+export function OgretmeKarti({ urunler, profiller, tani, bagli, netlikDusuk = false, yenile }: {
   urunler: Urun[];
   profiller: OgretilenProfil[];
   tani: TaniYaniti | null;
   bagli: boolean;
+  netlikDusuk?: boolean;
   yenile: () => void;
 }) {
   const toast = useToast();
@@ -52,7 +54,7 @@ export function OgretmeKarti({ urunler, profiller, tani, bagli, yenile }: {
   const urun = urunler.find((u) => u.id === secili);
   const profil = profiller.find((p) => p.urunId === secili);
   const cekim = profil?.cekimSayisi ?? 0;
-  const hazir = hazirlik(tani, bagli);
+  const hazir = hazirlik(tani, bagli, netlikDusuk);
   const yuzde = Math.min(100, Math.round((cekim / HEDEF_CEKIM) * 100));
   const baskin = tani?.baskin ?? null;
   const tanindi = !!urun && baskin?.urunId === urun.id;

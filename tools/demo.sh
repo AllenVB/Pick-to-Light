@@ -68,14 +68,31 @@ for k in json.load(sys.stdin):
     print(f\"  {k['kod']:7} {renk}{ad[:22]:24}\033[0m stok={k['adet']:3} güvenlik={k['guvenlikStogu']:2} {cevrim}{isik}\")"
 }
 
+# Depodaki ürünler SKU ile bulunur: Civata M6 (K-01) ve Somun M6 (K-01-S bölmesi).
+kimlikler() {
+  local urunler kutular
+  urunler=$(ist "$API/api/urunler")
+  kutular=$(ist "$API/api/kutular")
+  CIVATA=$(echo "$urunler" | jq_var "next(u['id'] for u in d if u['sku']=='CIV-M6')")
+  SOMUN=$(echo "$urunler" | jq_var "next(u['id'] for u in d if u['sku']=='SOM-M6')")
+  CIVATA_BOLME=$(echo "$kutular" | jq_var "next(b['id'] for k in d for b in (k.get('bolmeler') or []) if b['urunId']==${CIVATA:-0})")
+  SOMUN_BOLME=$(echo "$kutular" | jq_var "next(b['id'] for k in d for b in (k.get('bolmeler') or []) if b['urunId']==${SOMUN:-0})")
+  if [ -z "$CIVATA_BOLME" ] || [ -z "$SOMUN_BOLME" ]; then
+    hata "Civata/Somun bölmeleri bulunamadı (K-01 ve K-01-S)."
+    exit 1
+  fi
+}
+
+stok_yaz() {  # $1 bölme, $2 adet
+  ist -X POST "$API/api/stok/$1/sayim" -d "{\"yeniAdet\":$2,\"aciklama\":\"Demo hazirligi\"}" > /dev/null
+}
+
 hazirla() {
   baslik "Demo verisi hazırlanıyor"
-  # Yeşil: bol stok · Sarı: güvenlik seviyesine yakın · Kırmızı: yetersiz
-  for p in "1:30" "2:6" "3:2" "4:14" "5:40"; do
-    kutu="${p%%:*}"; adet="${p##*:}"
-    ist -X POST "$API/api/stok/$kutu/sayim" -d "{\"yeniAdet\":$adet,\"aciklama\":\"Demo hazirligi\"}" > /dev/null
-  done
-  bilgi "Stoklar: K-01=30 · K-02=6 · K-03=2 · K-04=14 · K-05=40"
+  # Yeşil: civata bol · Sarı: somun güvenlik seviyesine (10) yakın
+  stok_yaz "$CIVATA_BOLME" 30
+  stok_yaz "$SOMUN_BOLME" 12
+  bilgi "Stoklar: Civata M6=30 · Somun M6=12"
 
   # Açık tedarik taleplerini kapat, alarmları okundu işaretle
   for t in $(ist "$API/api/tedarik-talepleri?durum=Acik" | jq_var "' '.join(str(x['id']) for x in d)"); do
@@ -121,17 +138,17 @@ if d['alarmlar']: print('  alarmlar:', ', '.join(a['tip'] for a in d['alarmlar']
 
 eszamanli() {
   baslik "Eşzamanlılık: aynı kutudan iki sipariş aynı anda"
-  ist -X POST "$API/api/stok/5/sayim" -d '{"yeniAdet":3,"aciklama":"Eszamanlilik demosu"}' > /dev/null
-  bilgi "K-05 stoğu 3 adete çekildi; iki sipariş 2'şer adet isteyecek."
+  stok_yaz "$CIVATA_BOLME" 3
+  bilgi "Civata M6 stoğu 3 adete çekildi; iki sipariş 2'şer adet isteyecek."
 
   # Sipariş numaraları her koşuda benzersiz olmalı: demo sunumda birden çok kez
   # çalıştırılır ve sabit numara ikinci seferde "mükerrer sipariş no" hatası verir.
   local etiket a b
   etiket="$(date +%H%M%S)-$RANDOM"
   a=$(ist -X POST "$API/api/siparisler" \
-      -d "{\"siparisNo\":\"DEMO-ESZ-A-$etiket\",\"kalemler\":[{\"urunId\":5,\"miktar\":2}]}" | jq_var "d['id']")
+      -d "{\"siparisNo\":\"DEMO-ESZ-A-$etiket\",\"kalemler\":[{\"urunId\":$CIVATA,\"miktar\":2}]}" | jq_var "d['id']")
   b=$(ist -X POST "$API/api/siparisler" \
-      -d "{\"siparisNo\":\"DEMO-ESZ-B-$etiket\",\"kalemler\":[{\"urunId\":5,\"miktar\":2}]}" | jq_var "d['id']")
+      -d "{\"siparisNo\":\"DEMO-ESZ-B-$etiket\",\"kalemler\":[{\"urunId\":$CIVATA,\"miktar\":2}]}" | jq_var "d['id']")
 
   if [ -z "$a" ] || [ -z "$b" ]; then
     hata "Siparişler oluşturulamadı; API çalışıyor mu?"
@@ -160,10 +177,10 @@ for ad, dosya in (("A", tmp + "/a.json"), ("B", tmp + "/b.json")):
 PY
 
   local kalan
-  kalan=$(ist "$API/api/kutular" | jq_var "[k['adet'] for k in d if k['kod']=='K-05'][0]")
+  kalan=$(ist "$API/api/kutular" | jq_var "next(b['adet'] for k in d for b in (k.get('bolmeler') or []) if b['id']==$CIVATA_BOLME)")
   # Biri ışığı alır, diğeri aynı kutu meşgul olduğu için sıraya girer; ikisi de
   # stoğu rezerve ettiğinden 3 - 2 - 2 mümkün değildir, 3 - 2 = 1 kalır.
-  bilgi "K-05 kalan stok: $kalan  (beklenen 1 · negatif stok yok)"
+  bilgi "Civata M6 kalan stok: $kalan  (beklenen 1 · negatif stok yok)"
 
   if [ "$kalan" = "1" ]; then
     basarili "Eşzamanlı iki istekten yalnızca biri rezervasyon yaptı."
@@ -174,19 +191,20 @@ PY
 
 komut="${1:-hepsi}"
 giris
+kimlikler
 
 case "$komut" in
   hazirla)   hazirla ;;
   durum)     durum ;;
-  yesil)     senaryo "Yeşil senaryo — stok yeterli" "DEMO-YESIL-$RANDOM" 1 3 "YEŞİL yanar, teyitle stok düşer" ;;
-  sari)      senaryo "Sarı senaryo — stok kritik seviyeye iniyor" "DEMO-SARI-$RANDOM" 2 3 "SARI yanar, tedarik talebi açılır" ;;
-  kirmizi)   senaryo "Kırmızı senaryo — stok yetersiz" "DEMO-KIRMIZI-$RANDOM" 3 99 "ışık YANMAZ, alarm, sipariş kilitlenir" ;;
+  yesil)     senaryo "Yeşil senaryo — stok yeterli" "DEMO-YESIL-$RANDOM" "$CIVATA" 3 "YEŞİL yanar, teyitle stok düşer" ;;
+  sari)      senaryo "Sarı senaryo — stok kritik seviyeye iniyor" "DEMO-SARI-$RANDOM" "$SOMUN" 3 "SARI yanar, tedarik talebi açılır" ;;
+  kirmizi)   senaryo "Kırmızı senaryo — stok yetersiz" "DEMO-KIRMIZI-$RANDOM" "$SOMUN" 99 "ışık YANMAZ, alarm, sipariş kilitlenir" ;;
   eszamanli) eszamanli ;;
   hepsi)
     hazirla
-    senaryo "Yeşil senaryo — stok yeterli" "DEMO-YESIL-$RANDOM" 1 3 "YEŞİL yanar, teyitle stok düşer"
-    senaryo "Sarı senaryo — stok kritik seviyeye iniyor" "DEMO-SARI-$RANDOM" 2 3 "SARI yanar, tedarik talebi açılır"
-    senaryo "Kırmızı senaryo — stok yetersiz" "DEMO-KIRMIZI-$RANDOM" 3 99 "ışık YANMAZ, alarm, sipariş kilitlenir"
+    senaryo "Yeşil senaryo — stok yeterli" "DEMO-YESIL-$RANDOM" "$CIVATA" 3 "YEŞİL yanar, teyitle stok düşer"
+    senaryo "Sarı senaryo — stok kritik seviyeye iniyor" "DEMO-SARI-$RANDOM" "$SOMUN" 3 "SARI yanar, tedarik talebi açılır (aynı cihaz: ışık sıradaki kalemden sonra)"
+    senaryo "Kırmızı senaryo — stok yetersiz" "DEMO-KIRMIZI-$RANDOM" "$SOMUN" 99 "ışık YANMAZ, alarm, sipariş kilitlenir"
     eszamanli
     durum
     baslik "Demo tamamlandı"

@@ -110,6 +110,7 @@ PARLAMA_S_ESIK = 40                  # speküler parlama akromatiktir (düşük 
 GOLGE_KROMA_ESIK = 6.0               # CIE-Lab ΔC bunun altındaysa piksel zeminle aynı renk tonundadır (gölge adayı)
 GOLGE_NESNE_KROMA = 12.0             # bileşenin renkli (somun vb.) sayılması için P80(ΔC) eşiği
 OGRETME_MIN_NETLIK = 15.0            # ürün öğretme karesi için en düşük Laplacian netlik varyansı
+OGRETME_MIN_ALAN_ORANI = 0.35        # öğretme karesinde en büyük nesneye oranla en küçük örnek alanı
 
 
 def _cekirdek_boyutu(sekil: tuple[int, ...], temel_480: int, en_kucuk: int = 3) -> int:
@@ -498,7 +499,34 @@ def nesneleri_bul(
                         continue
         sonuc.append(nesne)
 
-    return sonuc
+    return _ic_parcaciklari_ele(sonuc)
+
+
+# Metal parlaması bir parçanın kenarını ana gövdeden koparabilir (ör. somunun parlak yan yüzü).
+# Böyle bir parçacık, büyük komşusunun kutusunun neredeyse tamamen içinde kalır ve ondan çok küçüktür.
+IC_PARCACIK_ALAN_ORANI = 0.20   # büyük nesnenin alanına oranla en fazla bu kadar
+IC_PARCACIK_ORTUSME = 0.80      # parçacık kutusunun en az bu kadarı büyüğün kutusunda
+
+
+def _kutu_ortusmesi(ic: tuple[int, int, int, int], dis: tuple[int, int, int, int]) -> float:
+    """`ic` kutusunun `dis` kutusuyla kesişen alanının `ic` alanına oranı."""
+    x0, y0 = max(ic[0], dis[0]), max(ic[1], dis[1])
+    x1, y1 = min(ic[0] + ic[2], dis[0] + dis[2]), min(ic[1] + ic[3], dis[1] + dis[3])
+    if x1 <= x0 or y1 <= y0:
+        return 0.0
+    return (x1 - x0) * (y1 - y0) / max(ic[2] * ic[3], 1)
+
+
+def _ic_parcaciklari_ele(nesneler: list[Nesne]) -> list[Nesne]:
+    """Başka bir nesnenin kutusu içinde kalan küçük parçacıkları (parlama kopuntusu) eler."""
+    return [
+        n for n in nesneler
+        if not any(
+            b is not n and n.alan < IC_PARCACIK_ALAN_ORANI * b.alan
+            and _kutu_ortusmesi(n.kutu, b.kutu) >= IC_PARCACIK_ORTUSME
+            for b in nesneler
+        )
+    ]
 
 
 def _parcalari_cikar(
@@ -663,7 +691,7 @@ def _boyun_adaylari(
         return []
 
     noktalar = []
-    for d in defects[:, 0]:
+    for d in defects.reshape(-1, 4):   # OpenCV 4: (N, 1, 4), OpenCV 5: (N, 4)
         derinlik = d[3] / 256.0
         if derinlik >= 2.5 * olcek:
             noktalar.append((derinlik, tuple(k[int(d[2])][0])))
@@ -930,6 +958,9 @@ def ogretme_ornekleri(
     ozellikler: list[np.ndarray] = []
     for v, ref in varyantlar:
         nesneler = sorted(nesneleri_bul(v, zemin_bgr=ref), key=lambda n: n.alan, reverse=True)[:azami]
+        # Öğretilen ürünün yanında kalan küçük kopuntular (parlama, gölge kırıntısı) örneğe alınmaz.
+        if nesneler:
+            nesneler = [n for n in nesneler if n.alan >= OGRETME_MIN_ALAN_ORANI * nesneler[0].alan]
         ozellikler.extend(n.ozellik for n in nesneler)
     return ozellikler
 

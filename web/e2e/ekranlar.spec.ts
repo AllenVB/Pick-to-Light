@@ -28,7 +28,7 @@ test.describe("Ekranlar", () => {
     await expect(page.locator("text=Kutu performansı")).toBeVisible();
   });
 
-  const ADMIN_YOLLARI = ["/personeller", "/raporlar", "/urunler", "/kutular", "/hareketler", "/cihaz-olaylari", "/siparis/ice-aktar", "/kamera", "/tarti"];
+  const ADMIN_YOLLARI = ["/personeller", "/raporlar", "/urunler", "/kutular", "/hareketler", "/cihaz-olaylari", "/siparis/ice-aktar", "/kamera", "/tarti", "/donanim"];
   const BOLUM_GIRISLERI = ["/siparisler", "/", "/stok", "/paketleme"];
 
   test("yan menü dört ana bölümden oluşur", async ({ page }) => {
@@ -138,29 +138,49 @@ test.describe("Ekranlar", () => {
     }
   });
 
-  test("tartı sayfası gramı ürünün birim ağırlığına bölüp adedi bulur", async ({ page }) => {
-    // 20 g ÷ 2 g (vida) = 10 adet. Ürün yoksa oluşturulur; sayım hesabı için kutuya bağlı olması gerekmez.
-    const token = await tokenAl();
-    await fetch(`${API}/api/urunler`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ sku: "E2E-VIDA", ad: "E2E Vida", birimAgirlikG: 2, guvenlikStogu: 5 }),
-    }).catch(() => undefined);
+  test("zemin kalibrasyonu: dolu zemin reddedilir, boş zemin kalibre edilip kaldırılır", async ({ page }) => {
+    const VISION = process.env.PTL_VISION ?? "http://localhost:5100";
+    const JSON_BASLIK = { "Content-Type": "application/json" };
+    const saglik = await fetch(`${VISION}/saglik`).then((r) => r.json()).catch(() => null);
+    test.skip(!saglik, "Görüntü servisi kapalı");
+    const sahne = (nesneler: unknown[]) =>
+      fetch(`${VISION}/sim/sahne`, { method: "POST", headers: JSON_BASLIK, body: JSON.stringify({ nesneler }) });
 
+    await fetch(`${VISION}/kaynak`, { method: "POST", headers: JSON_BASLIK, body: JSON.stringify({ tip: "sim" }) });
+    await sahne([{ tip: "somun", adet: 2 }]);
+    await girisYap(page);
+    await page.goto("/kamera");
+    try {
+      await page.getByTestId("zemin-kalibre-et").click();
+      await expect(page.getByText(/Zemin boş değil/)).toBeVisible();
+      await expect(page.getByTestId("zemin-kalibrasyon-sil")).toHaveCount(0);
+
+      await sahne([]);
+      await page.getByTestId("zemin-kalibre-et").click();
+      await expect(page.getByTestId("zemin-kalibrasyon-sil")).toBeVisible();
+      await page.getByTestId("zemin-kalibrasyon-sil").click();
+      await expect(page.getByTestId("zemin-kalibrasyon-sil")).toHaveCount(0);
+    } finally {
+      await fetch(`${VISION}/kalibrasyon/zemin`, { method: "DELETE" }).catch(() => undefined);
+    }
+  });
+
+  test("tartı sayfası gramı ürünün birim ağırlığına bölüp adedi bulur", async ({ page }) => {
+    // 50 g ÷ 5 g (somun) = 10 adet.
     await girisYap(page);
     await page.goto("/tarti");
     await expect(page.getByRole("heading", { name: /Tartı & Sayım/ })).toBeVisible();
 
-    await page.getByTestId("tarti-urun-sec").selectOption({ label: "E2E Vida (2 g)" });
-    await page.getByTestId("tarti-elle").fill("20");
+    await page.getByTestId("tarti-urun-sec").selectOption({ label: "Somun M6 (5 g)" });
+    await page.getByTestId("tarti-elle").fill("50");
 
-    await expect(page.getByTestId("tarti-net")).toContainText("20");
+    await expect(page.getByTestId("tarti-net")).toContainText("50");
     await expect(page.getByTestId("tarti-adet")).toHaveText("10");
     await expect(page.getByTestId("tarti-azalt")).toContainText("−10");
 
-    // Tam sayıda parçaya denk gelmeyen gram (23 g ÷ 2 g = 11,5) şüpheli ölçüm uyarısı verir.
+    // Tam sayıda parçaya denk gelmeyen gram (52,5 g ÷ 5 g = 10,5) şüpheli ölçüm uyarısı verir.
     await expect(page.getByTestId("tarti-uyari-tam")).toHaveCount(0);
-    await page.getByTestId("tarti-elle").fill("23");
+    await page.getByTestId("tarti-elle").fill("52.5");
     await expect(page.getByTestId("tarti-uyari-tam")).toBeVisible();
   });
 
@@ -187,7 +207,7 @@ test.describe("Ürün seçici (barkod okuyucu dostu)", () => {
 
     // Ada göre arama
     await secici.click();
-    await secici.fill("sensör");
+    await secici.fill("somun");
     await expect(page.getByTestId("urun-sonuclari").locator("li")).toHaveCount(1);
 
     // Eşleşmeyen arama
@@ -195,9 +215,9 @@ test.describe("Ürün seçici (barkod okuyucu dostu)", () => {
     await expect(page.getByTestId("urun-sonuclari")).toContainText("eşleşen ürün yok");
 
     // Barkod okuyucu: tam SKU + Enter
-    await secici.fill("ESP-32");
+    await secici.fill("CIV-M6");
     await secici.press("Enter");
-    await expect(secici).toHaveValue(/ESP-32/);
+    await expect(secici).toHaveValue(/CIV-M6/);
     // Seçimden sonra liste kapanır
     await expect(page.getByTestId("urun-sonuclari")).toHaveCount(0);
   });
@@ -278,12 +298,12 @@ test.describe("fotoğraf çek", () => {
     test.skip(!saglik, "Görüntü servisi kapalı");
     const profiller: { urunId: number; ad: string }[] = await fetch(`${VISION}/profiller`).then((r) => r.json());
     const somun = profiller.find((p) => /somun/i.test(p.ad));
-    const vida = profiller.find((p) => /vida/i.test(p.ad));
-    test.skip(!somun || !vida, "Somun ve Vida profilleri öğretilmemiş (bash tools/kamera-demo.sh)");
+    const civata = profiller.find((p) => /c[iı]vata/i.test(p.ad));
+    test.skip(!somun || !civata, "Somun ve Civata profilleri öğretilmemiş");
 
     await fetch(`${VISION}/kaynak`, { method: "POST", headers: JSON_BASLIK, body: JSON.stringify({ tip: "sim" }) });
     await fetch(`${VISION}/sim/sahne`, { method: "POST", headers: JSON_BASLIK,
-      body: JSON.stringify({ nesneler: [{ tip: "somun", adet: 2 }, { tip: "vida", adet: 3 }] }) });
+      body: JSON.stringify({ nesneler: [{ tip: "somun", adet: 2 }, { tip: "civata", adet: 3 }] }) });
 
     await girisYap(page);
     await page.goto("/kamera");
@@ -292,7 +312,7 @@ test.describe("fotoğraf çek", () => {
     await expect(page.getByTestId("fotograf-karesi")).toBeVisible();
     await expect(page.getByTestId("fotograf-sonucu")).toBeVisible();
     await expect(page.locator(`[data-test="fotograf-urun"][data-urun="${somun!.ad}"]`)).toContainText("2 adet");
-    await expect(page.locator(`[data-test="fotograf-urun"][data-urun="${vida!.ad}"]`)).toContainText("3 adet");
+    await expect(page.locator(`[data-test="fotograf-urun"][data-urun="${civata!.ad}"]`)).toContainText("3 adet");
 
     // Canlıya dön: dondurulmuş fotoğraf kalkar
     await page.getByTestId("fotograf-kapat").click();

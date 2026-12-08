@@ -253,7 +253,7 @@ function KutuFormu({ urunler, mevcut, onKaydet, onVazgec }: {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         <div>
           <label className="etiket">Kod</label>
-          <input className="girdi mt-1" placeholder="K-06" value={kod} onChange={(e) => setKod(e.target.value)} />
+          <input className="girdi mt-1" placeholder="K-02" value={kod} onChange={(e) => setKod(e.target.value)} />
         </div>
         <div>
           <label className="etiket">Ürün</label>

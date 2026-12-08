@@ -67,6 +67,7 @@ export const BOLUMLER: Bolum[] = [
       { yol: "/urunler", ad: "Ürünler", yonetici: true },
       { yol: "/hareketler", ad: "Hareket Defteri", yonetici: true },
       { yol: "/tarti", ad: "Tartı & Sayım", yonetici: true },
+      { yol: "/donanim", ad: "Donanım Doğrulama", yonetici: true },
     ],
   },
   {
