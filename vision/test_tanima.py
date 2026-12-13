@@ -1,6 +1,7 @@
 """Görüntü tanıma testleri — sanal sahne üzerinde (kamera gerekmez)."""
 import io
 import json
+import math
 import time
 
 import cv2
@@ -1508,3 +1509,340 @@ def test_benzer_boyutta_ust_uste_kutular_elenmez():
     a = tanima.Nesne(kutu=(100, 100, 80, 80), alan=3000.0, ozellik=np.zeros(10))
     b = tanima.Nesne(kutu=(120, 110, 60, 60), alan=2500.0, ozellik=np.zeros(10))
     assert len(tanima._ic_parcaciklari_ele([a, b])) == 2
+
+
+# ───────────────────────────── Sayım alanları ─────────────────────────────
+
+def _iki_parcali_kare():
+    """Açık zeminde solda ve sağda birer koyu parça (kapların içi gibi)."""
+    kare = np.full((480, 640, 3), 228, np.uint8)
+    cv2.rectangle(kare, (120, 200), (170, 260), (60, 60, 60), cv2.FILLED)
+    cv2.rectangle(kare, (470, 200), (520, 260), (60, 60, 60), cv2.FILLED)
+    return kare
+
+
+SOL_YARI = {"ad": "Sol kap", "x": 0.0, "y": 0.0, "g": 0.5, "h": 1.0}
+
+
+def test_sayim_alani_disindaki_nesne_gorulmez():
+    kare = _iki_parcali_kare()
+    assert len(tanima.nesneleri_bul(kare)) == 2
+    hazir = tanima.alan_disini_sil(kare, [SOL_YARI])
+    nesneler = tanima.nesneleri_bul(hazir)
+    assert len(nesneler) == 1 and nesneler[0].kutu[0] < 320
+
+
+def test_kalibreli_zeminde_alan_disi_referansla_doldurulur():
+    kare = _iki_parcali_kare()
+    zemin = np.full_like(kare, 228)
+    hazir = tanima.alan_disini_sil(kare, [SOL_YARI], zemin)
+    assert (hazir[:, 330:] == 228).all() and (hazir[:, :320] == kare[:, :320]).all()
+
+
+def test_alansiz_kare_degismez():
+    kare = _iki_parcali_kare()
+    assert tanima.alan_disini_sil(kare, []) is kare
+
+
+@pytest.mark.parametrize("alan", [
+    {"x": 0.9, "y": 0.0, "g": 0.3, "h": 0.5},      # kareden taşıyor
+    {"x": 0.1, "y": 0.1, "g": 0.01, "h": 0.5},     # çok dar
+    {"x": -0.1, "y": 0.0, "g": 0.5, "h": 0.5},     # negatif
+    {"x": 0.1, "y": 0.1, "g": 0.5},                # eksik
+])
+def test_gecersiz_alan_reddedilir(alan):
+    assert tanima.alan_gecerli_mi(alan) is False
+
+
+def test_api_sayim_alanlari_kaydedilir_dogrulanir_ve_yeniden_baslatmada_korunur(api, monkeypatch, tmp_path):
+    assert api.get("/saglik").json()["sayimAlanlari"] == 0
+    assert api.put("/alanlar", json={"alanlar": [{"x": 0.9, "y": 0, "g": 0.3, "h": 0.5}]}).status_code == 422
+    fazla = [{"x": 0.0, "y": 0.0, "g": 0.1, "h": 0.1}] * (tanima.AZAMI_ALAN + 1)
+    assert api.put("/alanlar", json={"alanlar": fazla}).status_code == 422
+
+    yanit = api.put("/alanlar", json={"alanlar": [SOL_YARI, {"x": 0.5, "y": 0.0, "g": 0.5, "h": 1.0}]})
+    assert yanit.status_code == 200
+    assert [a["ad"] for a in yanit.json()["alanlar"]] == ["Sol kap", "Alan 2"]
+    assert api.post("/kalibrasyon/zemin?zorla=true").status_code == 200
+
+    # Servis yeniden başlar (aynı dizinler): alanlar ve zemin kalibrasyonu geri yüklenir.
+    import importlib
+    import app as uygulama
+    importlib.reload(uygulama)
+    with TestClient(uygulama.app) as yeni:
+        saglik = yeni.get("/saglik").json()
+        assert saglik["sayimAlanlari"] == 2 and saglik["zeminKalibreli"] is True
+        assert yeni.get("/alanlar").json()["alanlar"][0]["ad"] == "Sol kap"
+        # Boş liste alanları kaldırır
+        assert yeni.put("/alanlar", json={"alanlar": []}).json()["alanlar"] == []
+        assert yeni.get("/saglik").json()["sayimAlanlari"] == 0
+
+
+def test_api_fotograf_yalnizca_alan_icini_sayar(api):
+    import app as uygulama
+    kare = _iki_parcali_kare()
+    kaynak = uygulama._aktif_kaynak()
+    kaynak.son_kare = lambda: kare.copy()
+    assert api.post("/fotograf").json()["nesneSayisi"] == 2
+    api.put("/alanlar", json={"alanlar": [SOL_YARI]})
+    assert api.post("/fotograf").json()["nesneSayisi"] == 1
+
+
+# ───────────────────────────── Zemin uyarlama ─────────────────────────────
+
+def _kap_sahnesi():
+    """Açık zeminde keskin kenarlı iki kap (web kamerası titremesine en duyarlı sahne)."""
+    kare = np.full((480, 640, 3), 235, np.uint8)
+    for x0 in (20, 330):
+        cv2.rectangle(kare, (x0, 60), (x0 + 290, 420), (205, 205, 210), cv2.FILLED)
+        cv2.rectangle(kare, (x0, 60), (x0 + 290, 420), (150, 150, 155), 3)
+        cv2.rectangle(kare, (x0 + 50, 120), (x0 + 240, 360), (222, 222, 226), cv2.FILLED)
+    return kare
+
+
+def _kaydir(kare, dx, dy, kazanc=1.0):
+    k = cv2.warpAffine(kare, np.float32([[1, 0, dx], [0, 1, dy]]), (kare.shape[1], kare.shape[0]),
+                       borderMode=cv2.BORDER_REPLICATE)
+    return np.clip(k.astype(np.float32) * kazanc, 0, 255).astype(np.uint8)
+
+
+def test_kalibreli_zemin_titreme_ve_otomatik_pozlamada_sahte_nesne_uretmez():
+    zemin = _kap_sahnesi()
+    kare = _kaydir(zemin, 3, -2, kazanc=1.06)
+    # Ham referans piksel piksel kullanılırsa kap kenarları nesne sanılır...
+    assert len(tanima.nesneleri_bul(kare, zemin_bgr=zemin)) > 0
+    # ...uyarlanmış referansla sahne boştur.
+    ref, uyumlu = tanima.zemin_uyarla(kare, zemin)
+    assert uyumlu and tanima.nesneleri_bul(kare, zemin_bgr=ref) == []
+
+
+def test_uyarlanmis_zeminde_kaptaki_parcalar_bulunur():
+    zemin = _kap_sahnesi()
+    kare = _kaydir(zemin, 2, 1, kazanc=0.95)
+    cv2.rectangle(kare, (150, 200), (165, 290), (70, 70, 75), cv2.FILLED)     # sol kapta civata
+    cv2.circle(kare, (480, 230), 18, (80, 80, 85), cv2.FILLED)                 # sağ kapta somun
+    cv2.circle(kare, (480, 230), 7, (222, 222, 226), cv2.FILLED)
+    ref, uyumlu = tanima.zemin_uyarla(kare, zemin)
+    assert uyumlu
+    assert len(tanima.nesneleri_bul(kare, zemin_bgr=ref)) == 2
+
+
+@pytest.mark.parametrize("degisim", ["kayma", "yakinlasma"])
+def test_kamera_ya_da_kaplar_yer_degistirince_zemin_uyumsuz_olur(degisim):
+    zemin = _kap_sahnesi()
+    if degisim == "kayma":
+        kare = _kaydir(zemin, 40, 0)
+    else:
+        buyuk = cv2.resize(zemin, None, fx=1.15, fy=1.15)
+        kare = buyuk[36:516, 48:688].copy()
+    ref, uyumlu = tanima.zemin_uyarla(kare, zemin)
+    assert uyumlu is False and ref is None
+
+
+def test_kalibrasyonsuz_zemin_uyarlama_bos_doner():
+    assert tanima.zemin_uyarla(_kap_sahnesi(), None) == (None, True)
+
+
+def test_api_kurulum_degisince_saglik_uyumsuz_bildirir(api):
+    import app as uygulama
+    zemin = _kap_sahnesi()
+    kaynak = uygulama._aktif_kaynak()
+    simdiki = {"kare": zemin}
+    kaynak.son_kare = lambda: simdiki["kare"].copy()
+    assert api.post("/kalibrasyon/zemin?zorla=true").status_code == 200
+
+    def bekle(beklenen):
+        son = time.time() + 6
+        while time.time() < son:
+            if api.get("/saglik").json()["zeminUyumsuz"] is beklenen:
+                return True
+            time.sleep(0.2)
+        return False
+
+    time.sleep(1.5)
+    assert bekle(False)
+    simdiki["kare"] = _kaydir(zemin, 60, 0)
+    assert bekle(True)
+
+
+def test_ogretilmemis_kanca_parcalanip_bilinen_urun_sayilmaz():
+    """Kancalı vida gibi öğretilmemiş ince bir parça, kıvrımı somuna benzese de tek bilinmeyen nesnedir."""
+    depo_f4 = _depo_faz2()
+    kare = np.full((480, 640, 3), kaynak.ZEMIN, np.uint8)
+    gri = (140, 140, 145)
+    cv2.line(kare, (280, 310), (350, 230), gri, 7)                     # vidalı gövde
+    cv2.ellipse(kare, (370, 200), (32, 30), 0, 120, 420, gri, 7)       # kanca kıvrımı
+    tespitler = tanima.tani(kare, depo_f4, MIN)
+    taninan = [t.urun_id for t in tespitler if t.urun_id is not None]
+    assert taninan == [], f"öğretilmemiş kanca ürün sanıldı: {taninan}"
+
+
+# ───────────────────────────── Fotoğraftan öğretme ─────────────────────────────
+
+def _somun_ve_civata_karesi():
+    kare = np.full((480, 640, 3), kaynak.ZEMIN, np.uint8)
+    kaynak.somun(kare, 200, 240, 0)
+    kaynak.civata(kare, 450, 240, 30)
+    return kare
+
+
+def _sabit_kare(uygulama, kare):
+    uygulama._aktif_kaynak().son_kare = lambda: kare.copy()
+
+
+def test_api_fotograftaki_tanimayan_nesneler_tek_tek_ogretilir(api):
+    import app as uygulama
+    _sabit_kare(uygulama, _somun_ve_civata_karesi())
+
+    foto = api.post("/fotograf").json()
+    assert foto["nesneSayisi"] == 2 and foto["bilinmeyen"] == 2
+    sol, sag = sorted(foto["tespitler"], key=lambda t: t["kutu"][0])
+
+    # Soldaki nesne (somun) öğretilir: yalnızca o nesneden örnek alınır, fotoğraf yeniden tanınır.
+    y = api.post(f"/fotograf/{foto['fotografId']}/ogret", json={"urunId": 2, "ad": "Somun", "kutu": sol["kutu"]})
+    assert y.status_code == 200, y.text
+    assert y.json()["ogretim"]["cekimSayisi"] == 1
+    tespit = {t["kutu"][0] < 320: t for t in y.json()["fotograf"]["tespitler"]}
+    assert tespit[True]["urunId"] == 2
+    assert tespit[False]["urunId"] is None, "sağdaki civata somun örneğine karışmamalı"
+
+    # Sağdaki nesne de öğretilince ikisi doğru sayılır.
+    y = api.post(f"/fotograf/{foto['fotografId']}/ogret", json={"urunId": 1, "ad": "Civata", "kutu": sag["kutu"]})
+    sonuc = y.json()["fotograf"]
+    assert {u["urunId"]: u["adet"] for u in sonuc["urunler"]} == {1: 1, 2: 1}
+    assert sonuc["bilinmeyen"] == 0 and sonuc["goruntu"] == foto["goruntu"]
+
+
+def test_api_yanlis_ogretilen_cekim_geri_alinip_dogru_urunle_ogretilir(api):
+    import app as uygulama
+    _sabit_kare(uygulama, _somun_ve_civata_karesi())
+    foto = api.post("/fotograf").json()
+    sol, sag = sorted(foto["tespitler"], key=lambda t: t["kutu"][0])
+    yol = f"/fotograf/{foto['fotografId']}/ogret"
+    api.post(yol, json={"urunId": 2, "ad": "Somun", "kutu": sol["kutu"]})
+    # Civata yanlışlıkla Somun diye öğretilir: aynı nesne iki ürüne benzeyemez, sistem emin olamaz.
+    api.post(yol, json={"urunId": 2, "ad": "Somun", "kutu": sag["kutu"]})
+    y = api.post(yol, json={"urunId": 1, "ad": "Civata", "kutu": sag["kutu"]})
+    assert max(y.json()["fotograf"]["tespitler"], key=lambda t: t["kutu"][0])["urunId"] is None
+
+    # Düzeltme: yanlış çekim geri alınır, civata doğru tanınır; somun bozulmaz.
+    assert api.delete("/ogret/2/son").status_code == 200
+    y = api.post(yol, json={"urunId": 1, "ad": "Civata", "kutu": sag["kutu"]})
+    assert {u["urunId"]: u["adet"] for u in y.json()["fotograf"]["urunler"]} == {1: 1, 2: 1}
+
+
+def test_api_fotograftan_ogretme_hatalari(api):
+    import app as uygulama
+    _sabit_kare(uygulama, _somun_ve_civata_karesi())
+    assert api.post("/fotograf/yok/ogret", json={"urunId": 1, "ad": "X", "kutu": [1, 1, 5, 5]}).status_code == 404
+    foto = api.post("/fotograf").json()
+    yol = f"/fotograf/{foto['fotografId']}/ogret"
+    assert api.post(yol, json={"urunId": 1, "ad": "X", "kutu": [1, 1, 0, 5]}).status_code == 422
+    assert api.post(yol, json={"urunId": 1, "ad": "  ", "kutu": [190, 230, 20, 20]}).status_code == 422
+    # Boş zemin kutusu: öğretilecek nesne yok
+    assert api.post(yol, json={"urunId": 1, "ad": "X", "kutu": [20, 20, 40, 40]}).status_code == 422
+
+
+def test_api_fotograf_yeniden_tanima_geri_almayi_yansitir(api):
+    import app as uygulama
+    _sabit_kare(uygulama, _somun_ve_civata_karesi())
+    foto = api.post("/fotograf").json()
+    sol = min(foto["tespitler"], key=lambda t: t["kutu"][0])
+    api.post(f"/fotograf/{foto['fotografId']}/ogret", json={"urunId": 2, "ad": "Somun", "kutu": sol["kutu"]})
+    api.delete("/ogret/2/son")
+    assert api.post(f"/fotograf/{foto['fotografId']}/tani").json()["bilinmeyen"] == 2
+    assert api.post("/fotograf/yok/tani").status_code == 404
+
+
+def test_ten_rengindeki_kucuk_urun_el_sanilip_silinmez():
+    """Pil etiketi gibi sarımsı ürünler cilt rengi aralığındadır; küçük oldukları için korunmalı."""
+    kare = np.full((480, 640, 3), 225, np.uint8)
+    cv2.rectangle(kare, (300, 180), (326, 270), (110, 170, 215), -1)   # BGR: açık ten / sarı etiket
+    assert cv2.countNonZero(tanima.cilt_maskesi(kare)) == 0
+    nesneler = tanima.nesneleri_bul(kare)
+    assert len(nesneler) == 1 and nesneler[0].alan > 0.8 * 26 * 90
+
+
+def test_el_buyuklugundeki_ten_rengi_bolge_hala_cilt_sayilir():
+    kare = np.full((480, 640, 3), 225, np.uint8)
+    cv2.ellipse(kare, (320, 300), (110, 160), 0, 0, 360, (110, 170, 215), -1)
+    assert cv2.countNonZero(tanima.cilt_maskesi(kare)) > 0.1 * kare.shape[0] * kare.shape[1]
+
+
+def test_pilin_siyah_ucu_ayri_urun_sayilmaz():
+    """Sarı gövdeli, koyu uçlu pil tek nesnedir: uç gövdeden kesilmemeli."""
+    kare = np.full((480, 640, 3), 225, np.uint8)
+    cv2.rectangle(kare, (250, 200), (340, 228), (90, 185, 215), -1)
+    cv2.rectangle(kare, (341, 200), (356, 228), (40, 40, 40), -1)
+    nesneler = tanima.nesneleri_bul(kare)
+    assert len(nesneler) == 1
+    x, _, g, _ = nesneler[0].kutu
+    assert x <= 253 and x + g >= 352
+
+
+def test_golge_silinince_kopan_soluk_kirinti_ayri_urun_olmaz():
+    """Pilin gölgesi silinirken gölgenin mavimsi uzak ucu kopup ikinci bir 'ürün' oluyordu."""
+    zemin = np.array([230, 128, 128], np.float32)
+    lab = np.full((480, 640, 3), zemin, np.float32).astype(np.uint8)
+    lab[200:240, 200:300] = (170, 128, 150)   # sarı gövde (renk farkı 22)
+    lab[200:240, 300:330] = (200, 128, 128)   # renksiz gölge
+    lab[200:230, 330:345] = (200, 128, 140)   # gölgenin hafif renkli uzak ucu (renk farkı 12)
+    maske = np.zeros((480, 640), np.uint8)
+    maske[200:240, 200:345] = 255
+
+    sonuc = tanima._golge_temizle(maske, lab, zemin)
+
+    sayi, _, istat, _ = cv2.connectedComponentsWithStats(sonuc)
+    assert sayi == 2, istat
+    assert istat[1][cv2.CC_STAT_WIDTH] <= 105
+
+
+def test_kalibreli_ogretmede_tum_ornekler_urunun_kendisidir():
+    """Referans dönüştürülmediğinde ölçek/perspektif varyantları kap kenarlarını ürün diye öğretiyordu."""
+    zemin = np.full((480, 640, 3), 225, np.uint8)
+    for x in (80, 340):   # iki boş kap: belirgin kenarlar
+        cv2.rectangle(zemin, (x, 40), (x + 220, 340), (150, 150, 150), 6)
+    kare = zemin.copy()
+    cv2.rectangle(kare, (150, 150), (175, 250), (40, 40, 40), -1)
+
+    ornekler = tanima.ogretme_ornekleri(kare, zemin_bgr=zemin)
+
+    beklenen = math.sqrt(26 * 101 / (640 * 480))
+    assert len(ornekler) >= 5
+    assert all(o[-1] < 1.4 * beklenen for o in ornekler), [round(float(o[-1]), 3) for o in ornekler]
+
+
+def test_api_ogretim_galerisi_cekim_fotografla_listelenir_tasinir_ve_silinir(tmp_path, monkeypatch):
+    import app as servis
+    monkeypatch.setattr(servis, "depo", tanima.ProfilDeposu(tmp_path / "profiller.json"))
+    kare = np.full((480, 640, 3), 225, np.uint8)
+    cv2.rectangle(kare, (250, 200), (380, 228), (40, 40, 40), -1)
+    istemci = TestClient(servis.app)
+    servis._ogret(6, "Civata M6", kare)
+    servis._ogret(6, "Civata M6", kare)
+
+    [civata] = istemci.get("/ogretim").json()
+    assert [c["goruntuVar"] for c in civata["cekimler"]] == [True, True]
+    yeni, eski = (c["id"] for c in civata["cekimler"])
+    assert istemci.get(f"/ogretim/{yeni}.jpg").headers["content-type"] == "image/jpeg"
+
+    assert istemci.post(f"/ogretim/6/{eski}/tasi", json={"urunId": 10, "ad": "Pil"}).status_code == 200
+    urunler = {u["urunId"]: [c["id"] for c in u["cekimler"]] for u in istemci.get("/ogretim").json()}
+    assert urunler == {6: [yeni], 10: [eski]}
+
+    assert istemci.delete(f"/ogretim/6/{yeni}").status_code == 200
+    assert istemci.delete(f"/ogretim/6/{yeni}").status_code == 404
+    assert istemci.get(f"/ogretim/{yeni}.jpg").status_code == 404
+    assert sorted(p.stem for p in (tmp_path / "profiller_goruntuleri").glob("*.jpg")) == [eski]
+    # Yeniden yüklenen depo aynı çekimleri görür.
+    assert tanima.ProfilDeposu(tmp_path / "profiller.json").kimlikler() == {eski}
+
+
+def test_eski_cekim_ortadan_silinince_komsu_cekimlerin_ornekleri_kalir(tmp_path):
+    depo = tanima.ProfilDeposu(tmp_path / "p.json")
+    for i, kimlik in enumerate("abc"):
+        depo.ekle(1, "x", [np.full(tanima.OZELLIK_SAYISI, float(i))] * (i + 1), kimlik=kimlik)
+
+    assert depo.cekim_sil(1, "b")
+
+    assert [o[0] for o in json.loads((tmp_path / "p.json").read_text())["1"]["ornekler"]] == [0.0, 2.0, 2.0, 2.0]

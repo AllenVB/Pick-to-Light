@@ -18,6 +18,8 @@ import math
 import os
 import tempfile
 import threading
+import uuid
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -120,6 +122,9 @@ def _cekirdek_boyutu(sekil: tuple[int, ...], temel_480: int, en_kucuk: int = 3) 
     return k if k % 2 == 1 else k + 1
 
 
+EL_EN_KUCUK_ALAN_ORANI = 0.035   # karenin bu oranından küçük ten rengi bölge el değil, üründür
+
+
 def cilt_maskesi(kare_bgr: np.ndarray) -> np.ndarray:
     """Cilt tonundaki pikseller (YCrCb eşiği). Çekirdek boyutları çözünürlüğe uyarlanır."""
     ycc = cv2.cvtColor(kare_bgr, cv2.COLOR_BGR2YCrCb)
@@ -127,7 +132,13 @@ def cilt_maskesi(kare_bgr: np.ndarray) -> np.ndarray:
     k_ac = _cekirdek_boyutu(kare_bgr.shape, 5, 3)
     k_gen = _cekirdek_boyutu(kare_bgr.shape, 7, 3)
     cilt = cv2.morphologyEx(cilt, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_ac, k_ac)))
-    return cv2.dilate(cilt, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_gen, k_gen)))
+    cilt = cv2.dilate(cilt, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_gen, k_gen)))
+    # Pil etiketi, pirinç vida gibi ten rengine benzeyen ürünler de bu renk aralığına girer. El, ürünlerden
+    # çok daha büyüktür: yalnızca el büyüklüğündeki bölgeler cilt sayılır.
+    _, etiketler, istat, _ = cv2.connectedComponentsWithStats(cilt)
+    buyuk = istat[:, cv2.CC_STAT_AREA] >= EL_EN_KUCUK_ALAN_ORANI * cilt.size
+    buyuk[0] = False   # arka plan
+    return np.where(buyuk[etiketler], 255, 0).astype(np.uint8)
 
 
 def _zemin_haritasi(kare_bgr: np.ndarray) -> np.ndarray:
@@ -194,6 +205,104 @@ def isik_duzelt(kare_bgr: np.ndarray, zemin_bgr: np.ndarray | None = None) -> np
     return duz
 
 
+# ───────────────────────────── Sayım alanları ─────────────────────────────
+# Kamerada kapların kenarı, masa ve çevredeki eşyalar da görünür. Kullanıcı kapların iç kısmını
+# "sayım alanı" olarak işaretler; alan dışı boş zemin sayılır ve hiçbir nesne orada aranmaz.
+# Alanlar kareden bağımsız oranlarla (0–1) tutulur: kamera çözünürlüğü değişse de geçerlidir.
+
+AZAMI_ALAN = 6
+EN_KUCUK_ALAN_KENARI = 0.03   # karenin kenarına oranla
+
+
+def alan_gecerli_mi(alan: dict) -> bool:
+    try:
+        x, y, g, h = (float(alan[k]) for k in ("x", "y", "g", "h"))
+    except (KeyError, TypeError, ValueError):
+        return False
+    return (0.0 <= x < 1.0 and 0.0 <= y < 1.0 and g >= EN_KUCUK_ALAN_KENARI and h >= EN_KUCUK_ALAN_KENARI
+            and x + g <= 1.0 + 1e-6 and y + h <= 1.0 + 1e-6)
+
+
+# ───────────────────────────── Zemin uyarlama ─────────────────────────────
+# Kalibrasyon referansı piksel piksel kullanılırsa web kamerasının birkaç piksellik titremesi ve otomatik
+# pozlaması kap kenarlarında, parlamalarda sahte nesne üretir. Referans her karede kareye hizalanır,
+# parlaklığı eşitlenir ve her piksel referansın küçük komşuluğuyla karşılaştırılır. Kamera ya da kaplar
+# belirgin biçimde yer değiştirdiyse referans artık geçersizdir: kullanılmaz ve uyumsuz bildirilir.
+
+ZEMIN_AZAMI_KAYMA = 0.025    # kare kenarına oranla (640 px'te 16 px)
+ZEMIN_TOLERANS_FARKI = 20    # komşuluk aralığının dışına bu kadar taşan piksel "değişmiş" sayılır
+ZEMIN_DEGISIM_ORANI = 0.05   # değişmiş piksel oranı bunu aşarsa sahne kurulumu değişmiştir
+
+
+def zemin_uyarla(kare_bgr: np.ndarray, zemin_bgr: np.ndarray | None) -> tuple[np.ndarray | None, bool]:
+    """
+    Referans boş zemini bu kareye uyarlar: (kullanılacak referans, uyumlu mu).
+
+    Uyumsuzsa referans None döner; tanıma otomatik ışık haritasıyla sürer.
+    """
+    if zemin_bgr is None:
+        return None, True
+    yuk, gen = kare_bgr.shape[:2]
+    ref = zemin_bgr if zemin_bgr.shape[:2] == (yuk, gen) else cv2.resize(
+        zemin_bgr, (gen, yuk), interpolation=cv2.INTER_AREA)
+
+    g_ref = cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    g_kare = cv2.cvtColor(kare_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    (dx, dy), _ = cv2.phaseCorrelate(g_ref, g_kare, cv2.createHanningWindow((gen, yuk), cv2.CV_32F))
+    if max(abs(dx), abs(dy)) > ZEMIN_AZAMI_KAYMA * max(yuk, gen):
+        return None, False
+    hizali = cv2.warpAffine(ref, np.float32([[1, 0, dx], [0, 1, dy]]), (gen, yuk), borderMode=cv2.BORDER_REPLICATE)
+
+    # Otomatik pozlama: kanal başına medyan parlaklık eşitlenir (makul aralıkta).
+    kazanc = np.median(kare_bgr.reshape(-1, 3), axis=0) / np.maximum(np.median(hizali.reshape(-1, 3), axis=0), 1.0)
+    hizali = np.clip(hizali.astype(np.float32) * np.clip(kazanc, 0.8, 1.25), 0, 255).astype(np.uint8)
+
+    k = _cekirdek_boyutu(kare_bgr.shape, 5, 3)
+    cekirdek = cv2.getStructuringElement(cv2.MORPH_RECT, (k, k))
+    en_az, en_cok = cv2.erode(hizali, cekirdek), cv2.dilate(hizali, cekirdek)
+    kare_i = kare_bgr.astype(np.int16)
+    tasma = np.maximum(en_az.astype(np.int16) - kare_i, kare_i - en_cok.astype(np.int16)).max(axis=2)
+    if float(np.count_nonzero(tasma > ZEMIN_TOLERANS_FARKI)) / tasma.size > ZEMIN_DEGISIM_ORANI:
+        return None, False
+    # Komşuluk aralığına kırpılmış referans: titreşen kenar ve parlama zemine eşitlenir, parçalar korunur.
+    return np.clip(kare_bgr, en_az, en_cok), True
+
+
+def alan_maskesi(sekil: tuple[int, ...], alanlar: list[dict]) -> np.ndarray:
+    """Alanların içi 255, dışı 0 olan maske."""
+    yuk, gen = sekil[:2]
+    maske = np.zeros((yuk, gen), np.uint8)
+    for a in alanlar:
+        x0, y0 = int(round(a["x"] * gen)), int(round(a["y"] * yuk))
+        x1, y1 = int(round((a["x"] + a["g"]) * gen)), int(round((a["y"] + a["h"]) * yuk))
+        maske[max(y0, 0):min(y1, yuk), max(x0, 0):min(x1, gen)] = 255
+    return maske
+
+
+def alan_disini_sil(kare_bgr: np.ndarray, alanlar: list[dict] | None,
+                    zemin_bgr: np.ndarray | None = None) -> np.ndarray:
+    """
+    Sayım alanlarının dışını boş zeminle doldurur; alan yoksa kare aynen döner.
+
+    Kalibreli zeminde dış kısım referans boş karenin kendisiyle doldurulur (ışık düzeltmesinden sonra
+    tam zemin olur). Kalibrasyon yoksa karenin yumuşak ışık haritası kullanılır: keskin kenar
+    (kap duvarı, masa eşyası) kalmaz, aydınlatma düzeltmesi de bozulmaz.
+    """
+    if not alanlar or kare_bgr is None or kare_bgr.ndim != 3:
+        return kare_bgr
+    maske = alan_maskesi(kare_bgr.shape, alanlar)
+    yuk, gen = kare_bgr.shape[:2]
+    if zemin_bgr is not None:
+        dolgu = zemin_bgr if zemin_bgr.shape[:2] == (yuk, gen) else cv2.resize(
+            zemin_bgr, (gen, yuk), interpolation=cv2.INTER_AREA)
+    else:
+        dolgu = _zemin_haritasi(kare_bgr)
+    sonuc = kare_bgr.copy()
+    dis = maske == 0
+    sonuc[dis] = dolgu[dis]
+    return sonuc
+
+
 def _parlama_onar(maske: np.ndarray, hsv: np.ndarray, zemin_v: int) -> np.ndarray:
     """
     Metal yüzeylerdeki speküler parlamaların (yüksek V, düşük S) nesne maskesinde açtığı boşlukları
@@ -238,6 +347,10 @@ def _parlama_onar(maske: np.ndarray, hsv: np.ndarray, zemin_v: int) -> np.ndarra
                 continue
         sonuc[leke] = 255
     return sonuc
+
+
+GOLGE_ARTIGI_ORANI = 0.25   # gölge silinince kopan, ana gövdenin bu oranından küçük soluk parça artıktır
+GOLGE_ARTIGI_KROMA_ORANI = 0.65   # soluk: renk farkı gövdeninkinin bu oranından az
 
 
 def _golge_temizle(
@@ -311,6 +424,17 @@ def _golge_temizle(
                     birlesik = cv2.bitwise_or(renkli_kisim, akro_ayri)
                     sonuc[y:y + h, x:x + w][bolge] = birlesik[bolge]
                 else:
+                    # Gölge silinince gövdeden kopan küçük, renksiz kırıntılar (gölgenin uzak ucu)
+                    # ayrı bir ürün sayılmasın.
+                    n_p, parca, p_istat, _ = cv2.connectedComponentsWithStats(renkli_kisim)
+                    if n_p > 2:
+                        govde = 1 + int(np.argmax(p_istat[1:, cv2.CC_STAT_AREA]))
+                        en_buyuk = p_istat[govde, cv2.CC_STAT_AREA]
+                        govde_kroma = float(np.median(b_dc[parca == govde]))
+                        for p in range(1, n_p):
+                            if (p_istat[p, cv2.CC_STAT_AREA] < GOLGE_ARTIGI_ORANI * en_buyuk
+                                    and np.median(b_dc[parca == p]) < GOLGE_ARTIGI_KROMA_ORANI * govde_kroma):
+                                renkli_kisim[parca == p] = 0
                     sonuc[y:y + h, x:x + w][bolge] = renkli_kisim[bolge]
             continue
 
@@ -484,14 +608,25 @@ def nesneleri_bul(
                 if len(parcalar) >= 2:
                     guvenler = [siniflandir(p.ozellik)[2] for p in parcalar]
                     taninan_guvenler = [g for g in guvenler if g >= min_guven]
+                    taninan_renk = np.mean([_renk(p) for p, g in zip(parcalar, guvenler) if g >= min_guven], axis=0) \
+                        if taninan_guvenler else None
+                    # Tanınmayan kalan parçalar ürünlerden farklı renkte mi (değen yabancı cisim)? Aynı renkse
+                    # büyük olasılıkla tek bir öğretilmemiş parçanın kendi parçalarıdır.
+                    kalan_yabanci = taninan_renk is not None and all(
+                        float(np.linalg.norm(_renk(p) - taninan_renk)) >= YABANCI_RENK_FARKI
+                        for p, g in zip(parcalar, guvenler) if g < min_guven
+                    )
                     # Kısmi kabul + tek-nesne aşırı bölme koruması:
                     # - Tekil blob tanınamıyorsa: en az 1 parça yüksek güvenle (>= max(min_guven, 0.55))
-                    #   tanınıyorsa kabul edilir (değen yabancı cisim yanında gerçek ürünler kurtarılır).
+                    #   tanınmalı VE tanınmayan parçalar ürünlerden farklı renkte olmalıdır (değen yabancı
+                    #   cisim yanında gerçek ürünler kurtarılır; ama aynı metalden öğretilmemiş bir ürün,
+                    #   ör. kancalı vida, parçalanıp kıvrımı yanlışlıkla somun/vida sayılmaz).
                     # - Tekil blob zaten tanınıyorsa: en az 2 parça yüksek güvenle tanınmalıdır (tek
                     #   civata/somun asla ikiye bölünmez).
                     kabul_esik = max(min_guven, 0.55)
                     kabul = (
-                        (tek_guven < min_guven and len(taninan_guvenler) >= 1 and max(taninan_guvenler) >= kabul_esik)
+                        (tek_guven < min_guven and len(taninan_guvenler) >= 1 and max(taninan_guvenler) >= kabul_esik
+                         and kalan_yabanci)
                         or (tek_guven >= min_guven and len(taninan_guvenler) >= 2 and min(taninan_guvenler) >= kabul_esik)
                     )
                     if kabul:
@@ -501,6 +636,15 @@ def nesneleri_bul(
 
     return _ic_parcaciklari_ele(sonuc)
 
+
+# Tanınamayan blob bölündüğünde tanınmayan parçalar ancak tanınanlardan bu kadar farklı renkteyse
+# ayrı (değen yabancı) cisim sayılır. Ölçek: ton (cos, sin) ve doygunluk 0–1, parlaklık yarı ağırlıklı.
+YABANCI_RENK_FARKI = 0.15
+
+
+def _renk(n: Nesne) -> np.ndarray:
+    o = n.ozellik
+    return np.array([o[0], o[1], o[3], 0.5 * o[2]])
 
 # Metal parlaması bir parçanın kenarını ana gövdeden koparabilir (ör. somunun parlak yan yüzü).
 # Böyle bir parçacık, büyük komşusunun kutusunun neredeyse tamamen içinde kalır ve ondan çok küçüktür.
@@ -936,24 +1080,31 @@ def ogretme_ornekleri(
     zemin_renk = tuple(int(c) for c in np.median(
         (zemin_bgr if zemin_bgr is not None else kare_bgr).reshape(-1, 3), axis=0,
     ))
-    varyantlar: list[tuple[np.ndarray, np.ndarray | None]] = [
-        (kare_bgr, zemin_bgr),
-        (cv2.GaussianBlur(kare_bgr, (0, 0), 1.3), zemin_bgr),
-    ]
-    for olcek in (0.86, 1.12):
-        yeniden = cv2.resize(kare_bgr, None, fx=olcek, fy=olcek, interpolation=cv2.INTER_LINEAR)
+    # Boş zemin referansı her varyantta kareyle AYNI dönüşümden geçer: dönüştürülmeyen referans kap
+    # kenarlarıyla örtüşmez ve sahte dev lekeler ürün örneği olarak kaydedilirdi.
+    def olcekle(goruntu: np.ndarray, olcek: float) -> np.ndarray:
+        yeniden = cv2.resize(goruntu, None, fx=olcek, fy=olcek, interpolation=cv2.INTER_LINEAR)
         if olcek < 1:   # küçülen kareyi zemin renginde kenar dolgusuyla eski boyuta getir
-            tuval = np.full_like(kare_bgr, zemin_renk)
+            tuval = np.full_like(goruntu, zemin_renk)
             y0, x0 = (yuk - yeniden.shape[0]) // 2, (gen - yeniden.shape[1]) // 2
             tuval[y0:y0 + yeniden.shape[0], x0:x0 + yeniden.shape[1]] = yeniden
-            yeniden = tuval
-        else:
-            y0, x0 = (yeniden.shape[0] - yuk) // 2, (yeniden.shape[1] - gen) // 2
-            yeniden = yeniden[y0:y0 + yuk, x0:x0 + gen]
-        varyantlar.append((yeniden, zemin_bgr))
+            return tuval
+        y0, x0 = (yeniden.shape[0] - yuk) // 2, (yeniden.shape[1] - gen) // 2
+        return yeniden[y0:y0 + yuk, x0:x0 + gen]
 
-    # Hafif eğik kamera açısı varyantı (perspektif kısalmasına ve ölçek farkına karşı tolerans)
-    varyantlar.append((_perspektif_varyant(kare_bgr, 0.14, zemin_renk), zemin_bgr))
+    ref = zemin_bgr
+    if ref is not None and ref.shape[:2] != (yuk, gen):
+        ref = cv2.resize(ref, (gen, yuk), interpolation=cv2.INTER_AREA)
+
+    donusumler = [
+        lambda g: g,
+        lambda g: cv2.GaussianBlur(g, (0, 0), 1.3),
+        lambda g: olcekle(g, 0.86),
+        lambda g: olcekle(g, 1.12),
+        # Hafif eğik kamera açısı (perspektif kısalmasına ve ölçek farkına karşı tolerans)
+        lambda g: _perspektif_varyant(g, 0.14, zemin_renk),
+    ]
+    varyantlar = [(d(kare_bgr), None if ref is None else d(ref)) for d in donusumler]
 
     ozellikler: list[np.ndarray] = []
     for v, ref in varyantlar:
@@ -1142,29 +1293,96 @@ class ProfilDeposu:
                     cekimler = [int(c) for c in v["cekimler"] if isinstance(c, int) and c >= 0]
                     if sum(cekimler) == len(gecerli):
                         kayit["cekimler"] = cekimler
+                bilgiler = v.get("bilgiler")
+                if ("cekimler" in kayit and isinstance(bilgiler, list) and len(bilgiler) == len(kayit["cekimler"])
+                        and all(isinstance(b, dict) and isinstance(b.get("id"), str) for b in bilgiler)):
+                    kayit["bilgiler"] = bilgiler
                 if "cekimler" not in kayit:
                     # Eski kayıtlarda çekim bilgisi yok (ya da bozuk örnek elendi): örnek sayısından tahmin edilir.
                     n = len(gecerli)
                     kayit["cekimler"] = [ORNEK_CEKIM] * (n // ORNEK_CEKIM) + ([n % ORNEK_CEKIM] if n % ORNEK_CEKIM else [])
+                # Kimliği olmayan eski çekimler de tek tek silinip taşınabilsin.
+                kayit.setdefault("bilgiler", [{"id": f"eski-{urun_id}-{i}", "zaman": None}
+                                              for i in range(len(kayit["cekimler"]))])
                 self._profiller[urun_id] = kayit
 
-    def ekle(self, urun_id: int, ad: str, ozellikler: list[np.ndarray]) -> int:
+    @property
+    def goruntu_dizini(self) -> Path | None:
+        """Öğretim fotoğraflarının klasörü (profil dosyasının yanında); dosyasız depoda None."""
+        return self._dosya.with_name(f"{self._dosya.stem}_goruntuleri") if self._dosya else None
+
+    def kimlikler(self) -> set[str]:
+        with self._kilit:
+            return {b["id"] for p in self._profiller.values() for b in p["bilgiler"]}
+
+    def cekimler(self) -> list[dict]:
+        """Ürün başına çekim listesi (en yeni önce): öğretim ekranı için."""
+        with self._kilit:
+            return [{"urunId": k, "ad": v["ad"], "ornekSayisi": len(v["ornekler"]),
+                     "cekimler": [{"id": b["id"], "zaman": b.get("zaman"), "ornekSayisi": n}
+                                  for n, b in zip(v["cekimler"], v["bilgiler"])][::-1]}
+                    for k, v in sorted(self._profiller.items())]
+
+    def _cekim_cikar(self, urun_id: int, kimlik: str) -> tuple[list, dict] | None:
+        """Kilit altında çağrılır: çekimin örneklerini profilden çıkarıp döndürür."""
+        profil = self._profiller.get(urun_id)
+        sira = next((i for i, b in enumerate(profil["bilgiler"]) if b["id"] == kimlik), None) if profil else None
+        if sira is None:
+            return None
+        # Konum sondan hesaplanır: eski kayıtların başında hiçbir çekime ait olmayan örnek olabilir.
+        son = len(profil["ornekler"]) - sum(profil["cekimler"][sira + 1:])
+        bas = son - profil["cekimler"][sira]
+        ornekler = profil["ornekler"][bas:son]
+        del profil["ornekler"][bas:son]
+        del profil["cekimler"][sira]
+        bilgi = profil["bilgiler"].pop(sira)
+        if not profil["cekimler"]:
+            del self._profiller[urun_id]
+        return ornekler, bilgi
+
+    def _cekim_ekle(self, urun_id: int, ad: str, ornekler: list, bilgi: dict) -> int:
+        """Kilit altında çağrılır."""
+        profil = self._profiller.setdefault(urun_id, {"ad": ad, "ornekler": [], "cekimler": [], "bilgiler": []})
+        profil["ad"] = ad or profil["ad"]
+        profil["ornekler"].extend(ornekler)
+        profil["cekimler"].append(len(ornekler))
+        profil["bilgiler"].append(bilgi)
+        profil["ornekler"] = profil["ornekler"][-120:]   # en yeni 120 örnek yeter
+        while profil["cekimler"] and sum(profil["cekimler"]) > len(profil["ornekler"]):
+            profil["cekimler"].pop(0)
+            profil["bilgiler"].pop(0)
+        return len(profil["ornekler"])
+
+    def cekim_sil(self, urun_id: int, kimlik: str) -> bool:
+        with self._kilit:
+            if self._cekim_cikar(urun_id, kimlik) is None:
+                return False
+            self._istatistik_onbellek = None
+            self._kaydet()
+            return True
+
+    def cekim_tasi(self, urun_id: int, kimlik: str, hedef_id: int, hedef_ad: str) -> bool:
+        """Yanlış ürüne öğretilmiş çekimi doğru ürüne taşır."""
+        with self._kilit:
+            cikan = self._cekim_cikar(urun_id, kimlik)
+            if cikan is None:
+                return False
+            self._cekim_ekle(hedef_id, hedef_ad, *cikan)
+            self._istatistik_onbellek = None
+            self._kaydet()
+            return True
+
+    def ekle(self, urun_id: int, ad: str, ozellikler: list[np.ndarray], kimlik: str | None = None) -> int:
         gecerli = []
         for o in ozellikler:
             if not _vektor_gecerli_mi(o):
                 raise ValueError(f"Özellik vektörü {OZELLIK_SAYISI} adet sonlu sayıdan oluşmalıdır.")
             gecerli.append([float(x) for x in (o.tolist() if isinstance(o, np.ndarray) else o)])
         with self._kilit:
-            profil = self._profiller.setdefault(urun_id, {"ad": ad, "ornekler": [], "cekimler": []})
-            profil["ad"] = ad or profil["ad"]
-            profil["ornekler"].extend(gecerli)
-            profil["cekimler"].append(len(gecerli))
-            profil["ornekler"] = profil["ornekler"][-120:]   # en yeni 120 örnek yeter
-            while profil["cekimler"] and sum(profil["cekimler"]) > len(profil["ornekler"]):
-                profil["cekimler"].pop(0)
+            toplam = self._cekim_ekle(urun_id, ad, gecerli, {"id": kimlik or uuid.uuid4().hex, "zaman": time.time()})
             self._istatistik_onbellek = None
             self._kaydet()
-            return len(profil["ornekler"])
+            return toplam
 
     def son_cekimi_sil(self, urun_id: int) -> dict | None:
         """Son öğretme çekiminin örneklerini geri alır (yanlış ürün öğretildiyse). Profil yoksa None."""
@@ -1173,6 +1391,7 @@ class ProfilDeposu:
             if not profil or not profil["cekimler"]:
                 return None
             adet = profil["cekimler"].pop()
+            profil["bilgiler"].pop()
             if adet:
                 del profil["ornekler"][-adet:]
             if not profil["ornekler"]:

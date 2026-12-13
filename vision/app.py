@@ -16,6 +16,7 @@ import base64
 import json
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -37,6 +38,8 @@ import tanima
 MIN_GUVEN = float(os.environ.get("VISION_MIN_GUVEN", "0.5"))
 PROFIL_DOSYASI = Path(os.environ.get("VISION_PROFIL", Path(__file__).with_name("profiller.json")))
 KAYIT_DIZINI = Path(os.environ.get("VISION_KAYIT_DIZINI", Path(__file__).with_name("kayitlar")))
+# Zemin kalibrasyonu ve sayım alanları burada saklanır: servis yeniden başlayınca kaybolmaz.
+KALIBRASYON_DIZINI = Path(os.environ.get("VISION_KALIBRASYON_DIZINI", PROFIL_DOSYASI.with_name("kalibrasyon")))
 PENCERE_SN = 3.0   # baskın ürün son bu kadar saniyenin analizlerinden oylanır
 
 depo = tanima.ProfilDeposu(PROFIL_DOSYASI)
@@ -48,7 +51,9 @@ kayit_kilidi = threading.Lock()
 durum_kilidi = threading.RLock()
 log = logging.getLogger(__name__)
 durum: dict = {"kaynak": None, "analizler": deque(maxlen=12), "calisiyor": True, "kaynaklar": {},
-               "kalite": [], "netlik_dusuk": False, "zeminler": {}}
+               "kalite": [], "netlik_dusuk": False, "zeminler": {}, "alanlar": {},
+               # Son karelerde kalibrasyon referansı sahneye uydu mu (kamera/kaplar oynadıysa False).
+               "zemin_uyum": deque(maxlen=8)}
 
 
 def _aktif_kaynak():
@@ -65,6 +70,64 @@ def _aktif_zemin(kaynak_adi: str | None = None) -> np.ndarray | None:
             return None
         zemin = durum["zeminler"].get(kaynak_adi)
         return None if zemin is None else zemin.copy()
+
+
+def _aktif_alanlar(kaynak_adi: str | None) -> list[dict]:
+    with durum_kilidi:
+        return [dict(a) for a in durum["alanlar"].get(kaynak_adi or "", [])]
+
+
+def _tani(kare: np.ndarray, kaynak_adi: str | None) -> list[tanima.Tespit]:
+    """Kaynağın zemin kalibrasyonu ve sayım alanlarıyla tanıma (alan dışı yok sayılır)."""
+    zemin, _ = tanima.zemin_uyarla(kare, _aktif_zemin(kaynak_adi))
+    hazir = tanima.alan_disini_sil(kare, _aktif_alanlar(kaynak_adi), zemin)
+    return tanima.tani(hazir, depo, min_guven=MIN_GUVEN, zemin_bgr=zemin)
+
+
+def _dosya_adi(kaynak_adi: str) -> str:
+    return re.sub(r"[^a-zA-Z0-9_-]", "_", kaynak_adi)
+
+
+def _alan_dosyasi() -> Path:
+    return KALIBRASYON_DIZINI / "alanlar.json"
+
+
+def _kalibrasyonu_kaydet(kaynak_adi: str) -> None:
+    """Kaynağın zemin karesini ve tüm sayım alanlarını diske yazar (hata servisi durdurmaz)."""
+    try:
+        KALIBRASYON_DIZINI.mkdir(parents=True, exist_ok=True)
+        with durum_kilidi:
+            zemin = durum["zeminler"].get(kaynak_adi)
+            alanlar = {k: list(v) for k, v in durum["alanlar"].items()}
+        dosya = KALIBRASYON_DIZINI / f"zemin_{_dosya_adi(kaynak_adi)}.png"
+        if zemin is not None:
+            cv2.imwrite(str(dosya), zemin)
+        else:
+            dosya.unlink(missing_ok=True)
+        _alan_dosyasi().write_text(json.dumps(alanlar, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        log.exception("Kalibrasyon diske yazılamadı.")
+
+
+def _kalibrasyonu_yukle() -> None:
+    try:
+        alanlar = json.loads(_alan_dosyasi().read_text(encoding="utf-8")) if _alan_dosyasi().exists() else {}
+    except (OSError, ValueError):
+        log.exception("Sayım alanları okunamadı; alansız devam ediliyor.")
+        alanlar = {}
+    with durum_kilidi:
+        durum["alanlar"] = {k: [a for a in v if tanima.alan_gecerli_mi(a)] for k, v in alanlar.items()
+                            if isinstance(v, list)}
+        durum["zeminler"] = {}
+    if KALIBRASYON_DIZINI.exists():
+        for dosya in KALIBRASYON_DIZINI.glob("zemin_*.png"):
+            kare = cv2.imread(str(dosya), cv2.IMREAD_COLOR)
+            ad = dosya.stem[len("zemin_"):]
+            # Dosya adı güvenli biçimdedir; bilinen kaynak adlarına (sim, tarayici, kamera:N) geri çevrilir.
+            ad = re.sub(r"^kamera_(\d+)$", r"kamera:\1", ad)
+            if kare is not None:
+                with durum_kilidi:
+                    durum["zeminler"][ad] = kare
 
 
 def _kaynagi_al(tip: str):
@@ -116,9 +179,13 @@ def _analiz_dongusu():
             kaynak = durum["kaynak"]
             zemin = durum["zeminler"].get(kaynak.ad) if kaynak else None
             zemin = None if zemin is None else zemin.copy()
+            alanlar = [dict(a) for a in durum["alanlar"].get(kaynak.ad, [])] if kaynak else []
         try:
             kare = kaynak.son_kare() if kaynak else None
             if kare is not None:
+                kalibreli = zemin is not None
+                zemin, uyumlu = tanima.zemin_uyarla(kare, zemin)
+                kare = tanima.alan_disini_sil(kare, alanlar, zemin)
                 t = tanima.tani(kare, depo, min_guven=MIN_GUVEN, zemin_bgr=zemin)
                 zaman = time.time()
                 sayac += 1
@@ -130,6 +197,8 @@ def _analiz_dongusu():
                 with durum_kilidi:
                     if durum["kaynak"] is kaynak:
                         durum["analizler"].append({"zaman": zaman, "tespitler": t})
+                        if kalibreli:
+                            durum["zemin_uyum"].append(uyumlu)
                         if kalite is not None:
                             durum["kalite"] = kalite
                             durum["netlik_dusuk"] = netlik is not None and netlik < tanima.OGRETME_MIN_NETLIK
@@ -141,6 +210,7 @@ def _analiz_dongusu():
 @asynccontextmanager
 async def omur(_: FastAPI):
     ilk = kaynak_modulu.kaynak_sec(os.environ.get("VISION_KAYNAK"))
+    _kalibrasyonu_yukle()
     with durum_kilidi:
         durum["calisiyor"] = True
         durum["kaynaklar"][ilk.ad] = ilk
@@ -194,6 +264,8 @@ def saglik():
         kalite = list(durum["kalite"])
         netlik_dusuk = durum["netlik_dusuk"]
         zemin_kalibreli = kaynak.ad in durum["zeminler"]
+        alan_sayisi = len(durum["alanlar"].get(kaynak.ad, []))
+        uyum = list(durum["zemin_uyum"])
     return {
         "durum": "hazir", "kaynak": kaynak.ad, "sanal": kaynak.ad == "sim",
         "kareVar": kaynak.son_kare() is not None, "profilSayisi": len(depo.liste()),
@@ -203,6 +275,10 @@ def saglik():
         # Kurulum uyarıları: karanlik, patlak, duzensiz_isik, bulanik (boş = görüntü sağlıklı).
         "goruntuUyarilari": kalite,
         "zeminKalibreli": zemin_kalibreli,
+        # Yalnızca bu alanların (ör. kapların içi) içindeki nesneler sayılır; 0 ise kare tamamen.
+        "sayimAlanlari": alan_sayisi,
+        # Kalibrasyondan sonra kamera ya da kaplar yer değiştirmiş: referans kullanılmıyor, yeniden kalibre edilmeli.
+        "zeminUyumsuz": zemin_kalibreli and len(uyum) >= 4 and uyum.count(False) * 2 > len(uyum),
         # True ise öğretme reddedilir (görüntü öğretmek için yeterince net değil).
         "netlikDusuk": netlik_dusuk,
     }
@@ -217,12 +293,14 @@ def zemin_kalibre(zorla: bool = False):
         raise HTTPException(503, "Kameradan görüntü alınamıyor.")
     # Zeminde nesne varken kalibre edilirse o nesneler "zemin" sayılıp bir daha görülmez.
     # `zorla`: sahnede sabit duran boş kaplar nesne sanılabilir; kullanıcı onayıyla zemine dahil edilir.
-    bulunan = 0 if zorla else len(tanima.nesneleri_bul(kare))
+    bulunan = 0 if zorla else len(tanima.nesneleri_bul(tanima.alan_disini_sil(kare, _aktif_alanlar(kaynak.ad))))
     if bulunan:
         raise HTTPException(422, f"Zemin boş değil ({bulunan} nesne görünüyor). Parçaları kaldırıp tekrar deneyin.")
     with durum_kilidi:
         durum["zeminler"][kaynak.ad] = kare.copy()
         durum["analizler"].clear()
+        durum["zemin_uyum"].clear()
+    _kalibrasyonu_kaydet(kaynak.ad)
     return {"kalibreli": True, "kaynak": kaynak.ad, "genislik": int(kare.shape[1]), "yukseklik": int(kare.shape[0])}
 
 
@@ -234,8 +312,57 @@ def zemin_kalibrasyon_sil():
         if kaynak is not None:
             durum["zeminler"].pop(kaynak.ad, None)
             durum["analizler"].clear()
+            durum["zemin_uyum"].clear()
         kaynak_adi = kaynak.ad if kaynak is not None else ""
+    if kaynak_adi:
+        _kalibrasyonu_kaydet(kaynak_adi)
     return {"kalibreli": False, "kaynak": kaynak_adi}
+
+
+# ───────────────────────────── Sayım alanları ─────────────────────────────
+
+class SayimAlani(BaseModel):
+    ad: str = ""
+    x: float
+    y: float
+    g: float
+    h: float
+
+
+class AlanIstek(BaseModel):
+    alanlar: list[SayimAlani]
+
+
+@app.get("/alanlar")
+def alanlari_getir():
+    kaynak = _aktif_kaynak()
+    ad = kaynak.ad if kaynak is not None else ""
+    return {"kaynak": ad, "alanlar": _aktif_alanlar(ad)}
+
+
+@app.put("/alanlar")
+def alanlari_kaydet(istek: AlanIstek):
+    """Aktif kaynağın sayım alanlarını değiştirir (boş liste: kare tamamen sayılır)."""
+    if len(istek.alanlar) > tanima.AZAMI_ALAN:
+        raise HTTPException(422, f"En fazla {tanima.AZAMI_ALAN} sayım alanı tanımlanabilir.")
+    alanlar = []
+    for i, a in enumerate(istek.alanlar, start=1):
+        sozluk = {"ad": a.ad.strip()[:40] or f"Alan {i}", "x": round(a.x, 4), "y": round(a.y, 4),
+                  "g": round(a.g, 4), "h": round(a.h, 4)}
+        if not tanima.alan_gecerli_mi(sozluk):
+            raise HTTPException(422, f"{sozluk['ad']} geçersiz: alan karenin içinde ve yeterince büyük olmalı.")
+        alanlar.append(sozluk)
+    kaynak = _aktif_kaynak()
+    if kaynak is None:
+        raise HTTPException(503, "Aktif görüntü kaynağı yok.")
+    with durum_kilidi:
+        if alanlar:
+            durum["alanlar"][kaynak.ad] = alanlar
+        else:
+            durum["alanlar"].pop(kaynak.ad, None)
+        durum["analizler"].clear()
+    _kalibrasyonu_kaydet(kaynak.ad)
+    return {"kaynak": kaynak.ad, "alanlar": alanlar}
 
 
 # ───────────────────────────── Kaynak seçimi ─────────────────────────────
@@ -251,6 +378,7 @@ def kaynak_sec(istek: KaynakIstek):
     with durum_kilidi:
         durum["kaynak"] = yeni
         durum["analizler"].clear()
+        durum["zemin_uyum"].clear()
         durum["kalite"] = []
         durum["netlik_dusuk"] = False
         kaynak_adlari = sorted(durum["kaynaklar"])
@@ -313,8 +441,7 @@ def tani_et(kutuId: int | None = None):
 
     if not taze:   # servis yeni açıldı ya da kamera kareleri gelmiyor: anlık analiz
         kare = _kare()
-        zemin = _aktif_zemin(kaynak.ad if kaynak else None)
-        t = tanima.tani(kare, depo, min_guven=MIN_GUVEN, zemin_bgr=zemin)
+        t = _tani(kare, kaynak.ad if kaynak else None)
         return _yanit(t, tanima.baskin_urun(t, MIN_GUVEN), kaynak.ad if kaynak else None)
 
     oylar = Counter()
@@ -357,7 +484,7 @@ def dogrula(urun_id: int):
     if not taze and kaynak is not None:
         kare = kaynak.son_kare()
         if kare is not None:
-            taze = [tanima.tani(kare, depo, min_guven=MIN_GUVEN, zemin_bgr=_aktif_zemin(kaynak.ad))]
+            taze = [_tani(kare, kaynak.ad)]
     karar = tanima.dogrulama_karari(taze, urun_id, depo, MIN_GUVEN)
     karar["beklenenId"] = urun_id
     karar["kaynak"] = kaynak.ad if kaynak is not None else ""
@@ -393,8 +520,7 @@ def sahne():
         taze = [a for a in durum["analizler"] if simdi - a["zaman"] <= PENCERE_SN]
 
     if not taze:   # analiz döngüsü henüz kare üretmedi (servis yeni açıldı ya da kaynak yeni değişti)
-        zemin = _aktif_zemin(kaynak.ad if kaynak else None)
-        taze = [{"zaman": simdi, "tespitler": tanima.tani(_kare(), depo, min_guven=MIN_GUVEN, zemin_bgr=zemin)}]
+        taze = [{"zaman": simdi, "tespitler": _tani(_kare(), kaynak.ad if kaynak else None)}]
 
     sayimlar = [_kare_sayimi(a["tespitler"]) for a in taze]
     urun_idleri = sorted({u for adet, _, _ in sayimlar for u in adet})
@@ -430,6 +556,30 @@ def sahne():
     }
 
 
+def _fotograf_yaniti(fotograf_id: str, foto: dict, tespitler: list[tanima.Tespit]) -> dict:
+    kare = foto["kare"]
+    return {
+        "fotografId": fotograf_id,
+        "kaynak": foto["kaynak"],
+        "zaman": foto["zaman"],
+        "goruntu": "data:image/jpeg;base64," + base64.b64encode(foto["jpg"]).decode("ascii"),
+        "genislik": int(kare.shape[1]), "yukseklik": int(kare.shape[0]),
+        "tespitler": [t.sozluk() for t in tespitler],
+        "urunler": foto["urunler"],
+        "bilinmeyen": foto["bilinmeyen"],
+        "nesneSayisi": len(tespitler),
+    }
+
+
+def _fotografi_tani(foto: dict) -> list[tanima.Tespit]:
+    """Fotoğrafın ham karesini güncel profillerle yeniden tanır ve sayımını günceller."""
+    tespitler = _tani(foto["kare"], foto["kaynak"])
+    adetler, adlar, bilinmeyen = _kare_sayimi(tespitler)
+    foto["urunler"] = [{"urunId": u, "urunAdi": adlar[u], "adet": n} for u, n in sorted(adetler.items())]
+    foto["bilinmeyen"] = bilinmeyen
+    return tespitler
+
+
 @app.post("/fotograf")
 def fotograf():
     """
@@ -440,28 +590,71 @@ def fotograf():
     kare = kaynak.son_kare() if kaynak is not None else None
     if kare is None:
         raise HTTPException(503, "Kameradan görüntü alınamıyor.")
-    tespitler = tanima.tani(kare, depo, min_guven=MIN_GUVEN, zemin_bgr=_aktif_zemin(kaynak.ad))
-    adetler, adlar, bilinmeyen = _kare_sayimi(tespitler)
     _, jpg = cv2.imencode(".jpg", kare, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    # Ham kare de saklanır: fotoğraftan öğretme sıkıştırılmamış görüntüyle yapılır.
+    foto = {"jpg": jpg.tobytes(), "kare": kare.copy(), "kaynak": kaynak.ad, "zaman": time.time()}
+    tespitler = _fotografi_tani(foto)
     fotograf_id = uuid.uuid4().hex[:12]
-    urunler = [{"urunId": u, "urunAdi": adlar[u], "adet": n} for u, n in sorted(adetler.items())]
-    kaynak_adi = kaynak.ad
     with fotograf_kilidi:
-        fotograflar[fotograf_id] = {"jpg": jpg.tobytes(), "urunler": urunler, "bilinmeyen": bilinmeyen,
-                                    "kaynak": kaynak_adi}
+        fotograflar[fotograf_id] = foto
         while len(fotograflar) > FOTOGRAF_SAKLAMA:
             fotograflar.pop(next(iter(fotograflar)))
-    return {
-        "fotografId": fotograf_id,
-        "kaynak": kaynak_adi,
-        "zaman": time.time(),
-        "goruntu": "data:image/jpeg;base64," + base64.b64encode(jpg.tobytes()).decode("ascii"),
-        "genislik": int(kare.shape[1]), "yukseklik": int(kare.shape[0]),
-        "tespitler": [t.sozluk() for t in tespitler],
-        "urunler": urunler,
-        "bilinmeyen": bilinmeyen,
-        "nesneSayisi": len(tespitler),
-    }
+    return _fotograf_yaniti(fotograf_id, foto, tespitler)
+
+
+@app.post("/fotograf/{fotograf_id}/tani")
+def fotografi_yeniden_tani(fotograf_id: str):
+    """Fotoğrafı güncel profillerle yeniden tanır (ör. bir öğretim geri alındıktan sonra)."""
+    with fotograf_kilidi:
+        foto = fotograflar.get(fotograf_id)
+    if foto is None:
+        raise HTTPException(404, "Bu fotoğraf bulunamadı ya da süresi doldu: yeniden fotoğraf çekin.")
+    return _fotograf_yaniti(fotograf_id, foto, _fotografi_tani(foto))
+
+
+class FotograftanOgretIstek(BaseModel):
+    urunId: int
+    ad: str
+    # Fotoğraftaki nesnenin kutusu (x, y, genişlik, yükseklik; piksel)
+    kutu: list[int]
+
+
+OGRETME_KUTU_PAYI = 0.12   # nesne kutusunun çevresine eklenen pay (kutu kenarına oranla)
+
+
+@app.post("/fotograf/{fotograf_id}/ogret")
+def fotograftan_ogret(fotograf_id: str, istek: FotograftanOgretIstek):
+    """
+    Fotoğraftaki TEK bir nesneyi seçilen ürünün örneği olarak öğretir (tanınmadıysa ya da yanlış tanındıysa).
+    Nesnenin kutusu dışı boş zemin sayılır; yanındaki diğer ürünler örneğe karışmaz. Öğretimden sonra
+    fotoğraf yeni profillerle yeniden tanınır.
+    """
+    if len(istek.kutu) != 4 or istek.kutu[2] <= 0 or istek.kutu[3] <= 0:
+        raise HTTPException(422, "Nesne kutusu geçersiz.")
+    ad = istek.ad.strip()
+    if not ad:
+        raise HTTPException(422, "Ürün adı boş olamaz.")
+    with fotograf_kilidi:
+        foto = fotograflar.get(fotograf_id)
+    if foto is None:
+        raise HTTPException(404, "Bu fotoğraf bulunamadı ya da süresi doldu: yeniden fotoğraf çekin.")
+
+    kare = foto["kare"]
+    yuk, gen = kare.shape[:2]
+    x, y, g, h = istek.kutu
+    pay = OGRETME_KUTU_PAYI * max(g, h) + 4
+    x0, y0 = max(0.0, x - pay), max(0.0, y - pay)
+    x1, y1 = min(float(gen), x + g + pay), min(float(yuk), y + h + pay)
+    alan = {"x": x0 / gen, "y": y0 / yuk, "g": (x1 - x0) / gen, "h": (y1 - y0) / yuk}
+
+    zemin, _ = tanima.zemin_uyarla(kare, _aktif_zemin(foto["kaynak"]))
+    yalniz_nesne = tanima.alan_disini_sil(kare, [alan], zemin)
+    ogretim = _ogret(istek.urunId, ad, yalniz_nesne, zemin_bgr=zemin, gorsel=kare)
+
+    with durum_kilidi:
+        durum["analizler"].clear()   # canlı sayım yeni profille hemen tazelensin
+    tespitler = _fotografi_tani(foto)
+    return {"ogretim": ogretim, "fotograf": _fotograf_yaniti(fotograf_id, foto, tespitler)}
 
 
 # ───────────────────────────── Fotoğraf kaydı ─────────────────────────────
@@ -560,7 +753,43 @@ class OgretIstek(BaseModel):
     ad: str
 
 
-def _ogret(urun_id: int, ad: str, kare: np.ndarray, zemin_bgr: np.ndarray | None = None) -> dict:
+def _goruntu_yolu(kimlik: str) -> Path | None:
+    # Kimlik dosya adına girer: yalnızca depodaki bilinen kimlikler kullanılır (yol geçişi olmasın).
+    dizin = depo.goruntu_dizini
+    return dizin / f"{kimlik}.jpg" if dizin is not None and kimlik in depo.kimlikler() else None
+
+
+def _goruntu_kaydet(kimlik: str, kare: np.ndarray, nesneler: list) -> None:
+    """Öğretilen nesnelerin fotoğrafı: ne öğrenildiği kutu içine alınarak görülsün."""
+    yol = _goruntu_yolu(kimlik)
+    if yol is None or not nesneler:
+        return
+    cizim = kare.copy()
+    for n in nesneler:
+        x, y, g, h = n.kutu
+        cv2.rectangle(cizim, (x - 3, y - 3), (x + g + 3, y + h + 3), (60, 180, 60), 2)
+    xs = [n.kutu[0] for n in nesneler] + [n.kutu[0] + n.kutu[2] for n in nesneler]
+    ys = [n.kutu[1] for n in nesneler] + [n.kutu[1] + n.kutu[3] for n in nesneler]
+    merkez_x, merkez_y = (min(xs) + max(xs)) // 2, (min(ys) + max(ys)) // 2
+    yari = max(max(xs) - min(xs), max(ys) - min(ys), 100) // 2 + 30
+    kirpim = cizim[max(merkez_y - yari, 0):merkez_y + yari, max(merkez_x - yari, 0):merkez_x + yari]
+    ok, jpg = cv2.imencode(".jpg", kirpim, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    if ok:
+        yol.parent.mkdir(parents=True, exist_ok=True)
+        yol.write_bytes(jpg.tobytes())
+
+
+def _silinen_goruntuleri_temizle(onceki: set[str]) -> None:
+    """Az önceki işlemle profilden çıkan çekimlerin fotoğraflarını siler."""
+    dizin = depo.goruntu_dizini
+    if dizin is None:
+        return
+    for kimlik in onceki - depo.kimlikler():
+        (dizin / f"{kimlik}.jpg").unlink(missing_ok=True)
+
+
+def _ogret(urun_id: int, ad: str, kare: np.ndarray, zemin_bgr: np.ndarray | None = None,
+           gorsel: np.ndarray | None = None) -> dict:
     nesneler = tanima.nesneleri_bul(kare, zemin_bgr=zemin_bgr)
     if not nesneler:
         raise HTTPException(422, "Kamerada nesne bulunamadı. Ürünü düz zemine, kameranın önüne koyun.")
@@ -569,7 +798,11 @@ def _ogret(urun_id: int, ad: str, kare: np.ndarray, zemin_bgr: np.ndarray | None
         raise HTTPException(422, "Görüntü fazla bulanık; kamera odağını netleştirip tekrar deneyin.")
     # Öğretirken kare yalnızca öğretilen ürünü içermelidir. Odak/uzaklık/açı varyantlarından da örnek alınır.
     ornekler = tanima.ogretme_ornekleri(kare, zemin_bgr=zemin_bgr)
-    toplam = depo.ekle(urun_id, ad, ornekler)
+    onceki = depo.kimlikler()
+    kimlik = uuid.uuid4().hex
+    toplam = depo.ekle(urun_id, ad, ornekler, kimlik=kimlik)
+    _goruntu_kaydet(kimlik, kare if gorsel is None else gorsel, nesneler)
+    _silinen_goruntuleri_temizle(onceki)
     cekim = next((p["cekimSayisi"] for p in depo.liste() if p["urunId"] == urun_id), 1)
     return {"urunId": urun_id, "ad": ad, "eklenenOrnek": len(ornekler), "toplamOrnek": toplam, "cekimSayisi": cekim}
 
@@ -586,7 +819,10 @@ def ogret(urun_id: int, istek: OgretIstek):
     kare = kaynak.son_kare() if kaynak is not None else None
     if kare is None:
         raise HTTPException(503, "Kameradan görüntü alınamıyor.")
-    return _ogret(urun_id, istek.ad, kare, zemin_bgr=_aktif_zemin(kaynak.ad))
+    zemin, _ = tanima.zemin_uyarla(kare, _aktif_zemin(kaynak.ad))
+    # Öğretirken de yalnızca sayım alanları görülür: kabın kenarı ya da masadaki eşya örneğe karışmaz.
+    return _ogret(urun_id, istek.ad, tanima.alan_disini_sil(kare, _aktif_alanlar(kaynak.ad), zemin),
+                  zemin_bgr=zemin, gorsel=kare)
 
 
 @app.post("/ogret/{urun_id}/goruntu")
@@ -600,7 +836,9 @@ async def ogret_goruntu(urun_id: int, ad: str = Form(...), dosya: UploadFile = F
 @app.delete("/ogret/{urun_id}/son")
 def son_cekimi_geri_al(urun_id: int):
     """Son öğretme çekimini geri alır (yanlış ürün ya da bulanık kare öğretildiyse)."""
+    onceki = depo.kimlikler()
     sonuc = depo.son_cekimi_sil(urun_id)
+    _silinen_goruntuleri_temizle(onceki)
     if sonuc is None:
         raise HTTPException(404, "Geri alınacak öğretme çekimi yok.")
     return {"urunId": urun_id, **sonuc}
@@ -608,9 +846,61 @@ def son_cekimi_geri_al(urun_id: int):
 
 @app.delete("/ogret/{urun_id}")
 def ogretileni_sil(urun_id: int):
+    onceki = depo.kimlikler()
     if not depo.sil(urun_id):
         raise HTTPException(404, "Bu ürün için öğretilmiş örnek yok.")
+    _silinen_goruntuleri_temizle(onceki)
     return {"silindi": urun_id}
+
+
+# ───────────────────────────── Öğretim galerisi ─────────────────────────────
+
+class TasiIstek(BaseModel):
+    urunId: int
+    ad: str
+
+
+@app.get("/ogretim")
+def ogretim_listesi():
+    """Ürün başına yapılan çekimler; fotoğrafı olanlar `goruntuVar` ile işaretlenir."""
+    urunler = depo.cekimler()
+    dizin = depo.goruntu_dizini
+    for u in urunler:
+        for c in u["cekimler"]:
+            c["goruntuVar"] = dizin is not None and (dizin / f"{c['id']}.jpg").is_file()
+    return urunler
+
+
+@app.get("/ogretim/{kimlik}.jpg")
+def ogretim_goruntusu(kimlik: str):
+    yol = _goruntu_yolu(kimlik)
+    if yol is None or not yol.is_file():
+        raise HTTPException(404, "Bu çekimin fotoğrafı yok.")
+    return Response(yol.read_bytes(), media_type="image/jpeg")
+
+
+def _canli_sayimi_tazele() -> None:
+    with durum_kilidi:
+        durum["analizler"].clear()
+
+
+@app.delete("/ogretim/{urun_id}/{kimlik}")
+def cekim_sil(urun_id: int, kimlik: str):
+    onceki = depo.kimlikler()
+    if not depo.cekim_sil(urun_id, kimlik):
+        raise HTTPException(404, "Bu çekim bulunamadı.")
+    _silinen_goruntuleri_temizle(onceki)
+    _canli_sayimi_tazele()
+    return {"silindi": kimlik}
+
+
+@app.post("/ogretim/{urun_id}/{kimlik}/tasi")
+def cekim_tasi(urun_id: int, kimlik: str, istek: TasiIstek):
+    """Yanlış ürüne öğretilmiş çekimi doğru ürüne taşır (fotoğrafı da onunla gider)."""
+    if not depo.cekim_tasi(urun_id, kimlik, istek.urunId, istek.ad):
+        raise HTTPException(404, "Bu çekim bulunamadı.")
+    _canli_sayimi_tazele()
+    return {"tasindi": kimlik, "urunId": istek.urunId}
 
 
 # ───────────────────────────── Sanal sahne ─────────────────────────────
