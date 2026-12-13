@@ -1,7 +1,7 @@
 import type { PersonelRolu } from "@/types";
 
 /**
- * Uygulamanın gezinme yapısı: her şey dört bölümde toplanır. Yan menüde yalnızca bu dört bölüm görünür;
+ * Uygulamanın gezinme yapısı: her şey beş bölümde toplanır. Yan menüde yalnızca bu bölümler görünür;
  * bölümün sayfaları sayfa üstündeki sekme çubuğunda listelenir. Yönetici sayfaları operatöre gösterilmez
  * (backend yetkileriyle aynı çizgi: `[Authorize(Roles = "ADMIN")]`).
  */
@@ -13,7 +13,7 @@ export interface AltSayfa {
 }
 
 export interface Bolum {
-  id: "siparis" | "pano" | "stok" | "paketleme";
+  id: "siparis" | "pano" | "stok" | "paketleme" | "ogretim";
   ad: string;
   aciklama: string;
   ikon: string;
@@ -67,6 +67,7 @@ export const BOLUMLER: Bolum[] = [
       { yol: "/urunler", ad: "Ürünler", yonetici: true },
       { yol: "/hareketler", ad: "Hareket Defteri", yonetici: true },
       { yol: "/tarti", ad: "Tartı & Sayım", yonetici: true },
+      { yol: "/donanim", ad: "Donanım Doğrulama", yonetici: true },
     ],
   },
   {
@@ -80,6 +81,15 @@ export const BOLUMLER: Bolum[] = [
       { yol: "/paketleme", ad: "Paketleme" },
       { yol: "/kamera", ad: "Kamera & Tanıma", yonetici: true },
     ],
+  },
+  {
+    id: "ogretim",
+    ad: "Ürün Öğretimi",
+    aciklama: "Öğretilen fotoğraflar: kontrol et, düzelt, sil",
+    ikon: "◉",
+    giris: "/ogretim",
+    onekler: [],
+    sayfalar: [{ yol: "/ogretim", ad: "Öğretilen Görseller" }],
   },
 ];
 

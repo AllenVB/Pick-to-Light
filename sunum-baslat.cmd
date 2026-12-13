@@ -68,7 +68,7 @@ if exist "vision\.venv\Scripts\python.exe" (
 )
 
 echo [6/6] Kutu simulatoru (baskullu, kameraya bagli) baslatiliyor
-start "Pick-to-Light Simulator" cmd /k dotnet run --project tools\KutuSimulatoru -- --kutu 1,2,3,4,5,6 --port 1884 --api http://localhost:4000 --vision http://localhost:5100 --gecikme 90000 --alma-suresi 30000
+start "Pick-to-Light Simulator" cmd /k dotnet run --project tools\KutuSimulatoru -- --kutu 1 --otomatik-teyit false --port 1884 --api http://localhost:4000 --vision http://localhost:5100 --gecikme 90000 --alma-suresi 30000
 
 echo.
 echo  API'nin hazir olmasi bekleniyor...

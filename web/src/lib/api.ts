@@ -9,6 +9,23 @@ import type {
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:5080";
 
 const OTURUM_ANAHTARI = "ptl.oturum";
+const CIKIS_ANAHTARI = "ptl.cikis";
+
+/**
+ * Yerel kurulumda giriş ekranı atlanır ve demo yönetici hesabıyla oturum açılır. Yalnızca localhost'ta
+ * çalışır; `NEXT_PUBLIC_OTOMATIK_GIRIS=false` ile derlenirse tamamen kapanır.
+ */
+export function otomatikGirisAcik(): boolean {
+  if (typeof window === "undefined" || process.env.NEXT_PUBLIC_OTOMATIK_GIRIS === "false") return false;
+  return ["localhost", "127.0.0.1"].includes(window.location.hostname)
+    && !sessionStorage.getItem(CIKIS_ANAHTARI);
+}
+
+/** Kullanıcının "Çıkış" demesi: bu sekmede otomatik giriş yeniden devreye girmez. */
+export function cikisYap() {
+  sessionStorage.setItem(CIKIS_ANAHTARI, "1");
+  localStorage.removeItem(OTURUM_ANAHTARI);
+}
 
 export function oturumOku(): Oturum | null {
   if (typeof window === "undefined") return null;
@@ -23,6 +40,7 @@ export function oturumOku(): Oturum | null {
 }
 
 export function oturumYaz(oturum: Oturum) {
+  sessionStorage.removeItem(CIKIS_ANAHTARI);
   localStorage.setItem(OTURUM_ANAHTARI, JSON.stringify(oturum));
 }
 

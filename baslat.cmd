@@ -43,7 +43,7 @@ echo [4/5] Arayuz baslatiliyor   ^(http://localhost:3000^)
 start "Pick-to-Light Arayuz" cmd /k "cd web && npm run dev"
 
 echo [5/5] Kutu simulatoru baslatiliyor
-start "Pick-to-Light Simulator" cmd /k dotnet run --project tools\KutuSimulatoru -- --kutu 1,2,3,4,5
+start "Pick-to-Light Simulator" cmd /k dotnet run --project tools\KutuSimulatoru -- --kutu 1
 
 rem --- 5) API hazir olunca tarayiciyi ac ---
 echo.

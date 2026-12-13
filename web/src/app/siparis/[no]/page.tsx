@@ -7,6 +7,7 @@ import { ApiHata, api } from "@/lib/api";
 import { useCanliOlaylar } from "@/hooks/useCanliOlaylar";
 import { useKorumaliSayfa } from "@/hooks/useKorumaliSayfa";
 import { useToast } from "@/components/Toast";
+import { KameraIleToplama } from "@/components/KameraIleToplama";
 import { GeriSayim } from "@/components/GeriSayim";
 import { KalemRozeti, OncelikRozeti, RenkRozeti, SiparisRozeti } from "@/components/Rozet";
 import { IskeletKart } from "@/components/Durumlar";
@@ -231,6 +232,7 @@ export default function SiparisDetaySayfasi() {
   const bitti = detay.durum === "Tamamlandi" || detay.durum === "Paketlendi" || detay.durum === "Iptal";
   const paketlenebilir = detay.durum === "Tamamlandi" || detay.durum === "KismiTamamlandi";
   const yuzde = Math.round((alinan / Math.max(toplam, 1)) * 100);
+  const yananlar = detay.kalemler.filter((k) => k.durum === "IsikYandi");
 
   // Toplama hızı: yalnızca ölçülmüş kalemlerin ortalaması (ışığı hiç yanmayan sayılmaz).
   const olculenler = detay.kalemler
@@ -327,6 +329,15 @@ export default function SiparisDetaySayfasi() {
             style={{ width: `${yuzde}%` }} />
         </div>
       </section>
+
+      {detay.durum === "Tamamlandi" && (
+        <p className="kart border-durum-yesil/50 bg-durum-yesil/10 text-center text-2xl font-extrabold text-durum-yesil"
+          data-test="siparis-onaylandi">
+          ✓ Sipariş onaylandı
+        </p>
+      )}
+
+      {!bitti && yananlar.length > 0 && <KameraIleToplama kalemler={yananlar} onTeyit={yenile} />}
 
       {hata && (
         <p className="rounded-lg border border-durum-kirmizi/40 bg-durum-kirmizi/10 px-4 py-3 text-sm text-durum-kirmizi">

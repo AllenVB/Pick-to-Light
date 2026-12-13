@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { benzersizNo, girisYap, kutulariCevrimiciBekle, stokAyarla, tokenAl, urunSec } from "./yardimcilar";
+import { benzersizNo, bolmeBul, girisYap, kutulariCevrimiciBekle, stokAyarla, tokenAl, urunSec } from "./yardimcilar";
 
 test.describe("Toplama akışı", () => {
   let token: string;
@@ -10,13 +10,13 @@ test.describe("Toplama akışı", () => {
   });
 
   test("yeşil senaryo: ışık yanar, manuel teyit stoğu düşürür", async ({ page }) => {
-    await stokAyarla(token, 1, 50);
+    await stokAyarla(token, (await bolmeBul(token, "CIV-M6")).id, 50);
     await girisYap(page);
 
     const no = benzersizNo("E2E-YESIL");
     await page.goto("/siparis/yeni");
     await page.fill("input.girdi >> nth=0", no);
-    await urunSec(page, "KBL-2M");
+    await urunSec(page, "CIV-M6");
     await page.fill('input[type="number"] >> nth=0', "3");
     await page.click('button:has-text("Oluştur ve başlat")');
 
@@ -35,13 +35,13 @@ test.describe("Toplama akışı", () => {
   });
 
   test("kırmızı senaryo: ışık yanmaz, alarm üretilir, sipariş kilitlenir", async ({ page }) => {
-    await stokAyarla(token, 3, 2);
+    await stokAyarla(token, (await bolmeBul(token, "SOM-M6")).id, 2);
     await girisYap(page);
 
     const no = benzersizNo("E2E-KIRMIZI");
     await page.goto("/siparis/yeni");
     await page.fill("input.girdi >> nth=0", no);
-    await urunSec(page, "SNS-IR");
+    await urunSec(page, "SOM-M6");
     await page.fill('input[type="number"] >> nth=0', "99");
     await page.click('button:has-text("Oluştur ve başlat")');
 
@@ -57,13 +57,14 @@ test.describe("Toplama akışı", () => {
   });
 
   test("iptal rezerve stoğu iade eder", async ({ page }) => {
-    await stokAyarla(token, 4, 20);
+    const somun = await bolmeBul(token, "SOM-M6");
+    await stokAyarla(token, somun.id, 20);
     await girisYap(page);
 
     const no = benzersizNo("E2E-IPTAL");
     await page.goto("/siparis/yeni");
     await page.fill("input.girdi >> nth=0", no);
-    await urunSec(page, "ESP-32");
+    await urunSec(page, "SOM-M6");
     await page.fill('input[type="number"] >> nth=0', "5");
     await page.click('button:has-text("Sadece oluştur")');
     await page.waitForURL((u) => /\/siparis\/[^/]+$/.test(u.pathname) && !u.pathname.endsWith("/yeni"));
@@ -76,17 +77,17 @@ test.describe("Toplama akışı", () => {
     await expect(page.getByTestId("siparis-durumu")).toHaveAttribute("data-durum", "Iptal");
 
     await page.goto("/stok");
-    await expect(page.locator('[data-test="stok-satiri"][data-kutu="K-04"]')).toContainText("20");
+    await expect(page.locator(`[data-test="stok-satiri"][data-kutu="${somun.kod}"]`)).toContainText("20");
   });
 
   test("ekrandan verilen teyit kimi ve süreyi kaydeder", async ({ page }) => {
-    await stokAyarla(token, 1, 50);
+    await stokAyarla(token, (await bolmeBul(token, "CIV-M6")).id, 50);
     await girisYap(page);
 
     const no = benzersizNo("E2E-IZ");
     await page.goto("/siparis/yeni");
     await page.fill("input.girdi >> nth=0", no);
-    await urunSec(page, "KBL-2M");
+    await urunSec(page, "CIV-M6");
     await page.fill('input[type="number"] >> nth=0', "2");
     await page.click('button:has-text("Oluştur ve başlat")');
     await page.waitForURL((u) => /\/siparis\/[^/]+$/.test(u.pathname) && !u.pathname.endsWith("/yeni"));

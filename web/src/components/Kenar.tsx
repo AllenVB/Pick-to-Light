@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { api, oturumOku, oturumSil } from "@/lib/api";
+import { api, cikisYap, oturumOku } from "@/lib/api";
 import { useCanliOlaylar } from "@/hooks/useCanliOlaylar";
 import { TemaDugmesi } from "@/components/Tema";
 import { BOLUMLER, bolumBul } from "@/lib/menu";
@@ -58,7 +58,7 @@ export function Kenar() {
         {/* Küçük ekranda oturum bilgisi başlıkta durur */}
         <div className="text-right text-[11px] text-slate-400 lg:hidden">
           <p className="font-semibold text-slate-200">{adSoyad ?? "—"}</p>
-          <button onClick={() => { oturumSil(); router.replace("/giris"); }} className="underline">
+          <button onClick={() => { cikisYap(); router.replace("/giris"); }} className="underline">
             Çıkış
           </button>
         </div>
@@ -105,7 +105,7 @@ export function Kenar() {
             data-test="rol-rozeti">{rolAdi}</span>
         )}
         <button
-          onClick={() => { oturumSil(); router.replace("/giris"); }}
+          onClick={() => { cikisYap(); router.replace("/giris"); }}
           className="mt-2 text-slate-400 underline hover:text-slate-200"
         >
           Çıkış yap

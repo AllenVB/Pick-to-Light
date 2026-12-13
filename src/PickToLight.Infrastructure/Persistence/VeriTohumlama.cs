@@ -6,11 +6,14 @@ using PickToLight.Domain.Enums;
 
 namespace PickToLight.Infrastructure.Persistence;
 
-/// <summary>Demo ve geliştirme için başlangıç verisi: 2 personel, 5 ürün, 5 kutu.</summary>
+/// <summary>
+/// Boş veritabanı için başlangıç verisi: 2 personel ve depodaki ürünler (Civata M6, Somun M6, Pil, Kancalı Vida).
+/// Entegrasyon testleri (<c>testVerisi</c>) kendi geçici veritabanlarında genel bir test seti kullanır.
+/// </summary>
 public static class VeriTohumlama
 {
     public static async Task CalistirAsync(AppDbContext db, IParolaHasleyici hasleyici, ILogger logger,
-        CancellationToken ct = default)
+        bool testVerisi = false, CancellationToken ct = default)
     {
         if (await db.Personeller.AnyAsync(ct))
         {
@@ -34,6 +37,51 @@ public static class VeriTohumlama
                 Rol = PersonelRolu.Operator
             });
 
+        if (testVerisi)
+            await TestSetiAsync(db, ct);
+        else
+            await DepoSetiAsync(db, ct);
+
+        await db.SaveChangesAsync(ct);
+        logger.LogInformation("Tohum verisi yüklendi: {Urun} ürün, {Kutu} kutu.",
+            await db.Urunler.CountAsync(ct), await db.Kutular.CountAsync(ct));
+    }
+
+    /// <summary>
+    /// Depodaki gerçek ürünler: Civata M6 ve Somun M6 tek cihazlı K-01 kutusunda iki bölme; Pil ve Kancalı Vida kutusuz.
+    /// Yeni ürün eklendiğinde buraya da eklenir.
+    /// </summary>
+    private static async Task DepoSetiAsync(AppDbContext db, CancellationToken ct)
+    {
+        var civata = new Urun { Sku = "CIV-M6", Ad = "Civata M6", BirimAgirlikG = 10m, GuvenlikStogu = 10 };
+        var somun = new Urun { Sku = "SOM-M6", Ad = "Somun M6", BirimAgirlikG = 5m, GuvenlikStogu = 10 };
+        db.Urunler.AddRange(civata, somun,
+            // Henüz kutuya yerleştirilmedi; birim ağırlıkları tartılınca girilecek.
+            new Urun { Sku = "PIL", Ad = "Pil", GuvenlikStogu = 10 },
+            new Urun { Sku = "VID-KNC", Ad = "Kancalı Vida", GuvenlikStogu = 10 });
+        await db.SaveChangesAsync(ct);
+
+        var ana = YeniKutu("K-01", civata.Id, "A0:B1:C2:D3:E4:01", "C1-R1");
+        db.Kutular.Add(ana);
+        await db.SaveChangesAsync(ct);
+
+        ana.MqttTopic = $"depo/kutu/{ana.Id}";
+        // Bölme ana kutunun cihazını (ESP32, LED, baskül, kamera) paylaşır.
+        var bolme = YeniKutu("K-01-S", somun.Id, $"{ana.CihazMac}#B1", ana.RafKonumu);
+        bolme.AnaKutuId = ana.Id;
+        bolme.MqttTopic = ana.MqttTopic;
+        db.Kutular.Add(bolme);
+        await db.SaveChangesAsync(ct);
+
+        db.Stoklar.AddRange(new Stok { KutuId = ana.Id, Adet = 100 }, new Stok { KutuId = bolme.Id, Adet = 100 });
+    }
+
+    /// <summary>
+    /// Yalnızca entegrasyon testlerinin geçici veritabanları için: sarı/kırmızı ışık, kilit ve
+    /// paketleme senaryolarını farklı ağırlık ve stok seviyeleriyle sınayan genel bir set.
+    /// </summary>
+    private static async Task TestSetiAsync(AppDbContext db, CancellationToken ct)
+    {
         var urunler = new List<Urun>
         {
             new() { Sku = "KBL-2M",   Ad = "Kablo 2 m",        BirimAgirlikG = 48.5m,  GuvenlikStogu = 5 },
@@ -58,16 +106,7 @@ public static class VeriTohumlama
         var sira = 1;
         foreach (var (kod, urunSira, raf, adet) in kutular)
         {
-            var kutu = new Kutu
-            {
-                Kod = kod,
-                UrunId = urunler[urunSira].Id,
-                CihazMac = $"A0:B1:C2:D3:E4:{sira:X2}",
-                MqttTopic = string.Empty, // kimlik oluştuktan sonra depo/kutu/{id} olarak atanır
-                RafKonumu = raf,
-                BaglantiDurumu = BaglantiDurumu.Offline
-            };
-
+            var kutu = YeniKutu(kod, urunler[urunSira].Id, $"A0:B1:C2:D3:E4:{sira:X2}", raf);
             db.Kutular.Add(kutu);
             await db.SaveChangesAsync(ct);
 
@@ -75,8 +114,15 @@ public static class VeriTohumlama
             db.Stoklar.Add(new Stok { KutuId = kutu.Id, Adet = adet });
             sira++;
         }
-
-        await db.SaveChangesAsync(ct);
-        logger.LogInformation("Tohum verisi yüklendi: {Urun} ürün, {Kutu} kutu.", urunler.Count, kutular.Count);
     }
+
+    private static Kutu YeniKutu(string kod, long urunId, string mac, string? raf) => new()
+    {
+        Kod = kod,
+        UrunId = urunId,
+        CihazMac = mac,
+        MqttTopic = string.Empty, // kimlik oluştuktan sonra depo/kutu/{id} olarak atanır
+        RafKonumu = raf,
+        BaglantiDurumu = BaglantiDurumu.Offline
+    };
 }

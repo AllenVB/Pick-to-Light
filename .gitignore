@@ -29,3 +29,5 @@ vision/.venv/
 vision/__pycache__/
 vision/.pytest_cache/
 vision/kayitlar/
+vision/kalibrasyon/
+vision/*_goruntuleri/

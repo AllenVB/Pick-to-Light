@@ -7,9 +7,9 @@ import { useKorumaliSayfa } from "@/hooks/useKorumaliSayfa";
 import type { IceAktarSonucu, SiparisOnceligi } from "@/types";
 
 const ORNEK = `siparisNo;sku;miktar
-SIP-2026-001;KBL-2M;3
-SIP-2026-001;ESP-32;1
-SIP-2026-002;LED-RGB;10`;
+SIP-2026-001;CIV-M6;3
+SIP-2026-001;SOM-M6;3
+SIP-2026-002;SOM-M6;10`;
 
 export default function IceAktarSayfasi() {
   const oturum = useKorumaliSayfa("Admin");

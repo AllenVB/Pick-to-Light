@@ -213,7 +213,8 @@ if (builder.Configuration.GetValue("Veritabani:BaslangictaGuncelle", true))
     try
     {
         await db.Database.MigrateAsync();
-        await VeriTohumlama.CalistirAsync(db, scope.ServiceProvider.GetRequiredService<IParolaHasleyici>(), logger);
+        await VeriTohumlama.CalistirAsync(db, scope.ServiceProvider.GetRequiredService<IParolaHasleyici>(), logger,
+            testVerisi: app.Environment.IsEnvironment("Testing"));
     }
     catch (Exception hata)
     {

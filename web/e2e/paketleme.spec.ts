@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { API, girisYap, kutulariCevrimiciBekle, tokenAl } from "./yardimcilar";
+import { API, SIM_YOK, girisYap, kutulariCevrimiciBekle, simTanimaHazirMi, tokenAl } from "./yardimcilar";
 
 const VISION = process.env.PTL_VISION ?? "http://localhost:5100";
 const JSON_BASLIK = { "Content-Type": "application/json" };
@@ -35,15 +35,16 @@ test.describe("Paketleme ve doğrulama", () => {
     const saglik = await fetch(`${VISION}/saglik`).then((r) => r.json()).catch(() => null);
     const urunler = (await (await fetch(`${API}/api/urunler`, { headers: { Authorization: `Bearer ${token}` } })).json()) as
       { id: number; sku: string }[];
-    const vida = urunler.find((u) => u.sku === "VID-M4");
-    test.skip(!saglik || !vida, "Görüntü servisi ya da Vida M4 ürünü yok (bash tools/kamera-demo.sh)");
+    const civata = urunler.find((u) => u.sku === "CIV-M6");
+    test.skip(!saglik || !civata, "Görüntü servisi ya da Civata M6 ürünü yok");
+    test.skip(!(await simTanimaHazirMi()), SIM_YOK);
 
     await kutulariCevrimiciBekle(token);
     await fetch(`${VISION}/kaynak`, { method: "POST", headers: JSON_BASLIK, body: JSON.stringify({ tip: "sim" }) });
     await sahneKur([]);
 
     const no = `E2E-PKT-${Date.now() % 1_000_000}`;
-    await toplanmisSiparis(token, no, vida!.id, 5);   // 5 vida × 2 g = 10 g
+    await toplanmisSiparis(token, no, civata!.id, 5);   // 5 civata × 10 g = 50 g
 
     // Operatör paketler: paketleme menüsü operatöre açıktır.
     await girisYap(page, "operator", "operator123");
@@ -51,10 +52,10 @@ test.describe("Paketleme ve doğrulama", () => {
     await page.goto(`/paketleme?siparis=${no}`);
     await expect(page.getByTestId("paketleme-siparis").and(page.locator(`[data-siparis="${no}"]`))).toBeVisible();
 
-    await page.getByTestId("tarti-elle").fill("10");
+    await page.getByTestId("tarti-elle").fill("50");
 
-    // 1) Eksik paket: kamera 3 vida görüyor, 5 olmalı.
-    await sahneKur([{ tip: "vida", adet: 3 }]);
+    // 1) Eksik paket: kamera 3 civata görüyor, 5 olmalı.
+    await sahneKur([{ tip: "civata", adet: 3 }]);
     await expect(page.getByTestId("onizleme-rozeti")).toContainText("sorun", { timeout: 15_000 });
     // "sorun" kamera sayımı oturmadan da görünür; sayım 3'e kararlı olunca doğrula.
     await expect(page.getByTestId("paketleme-satiri").locator("td").nth(2)).toHaveText("3", { timeout: 15_000 });
@@ -63,13 +64,13 @@ test.describe("Paketleme ve doğrulama", () => {
     const hata = page.getByTestId("karar-hata");
     await expect(hata).toBeVisible();
     await expect(hata.locator('[data-kod="EKSIK_URUN"]')).toContainText("5 adet olmalı, kamera 3 adet görüyor (2 eksik)");
-    // Tartıya doğru gram (10 g) girildi: yalnızca kamera sayımı tutmuyor, ağırlık hatası çıkmaz.
+    // Tartıya doğru gram (50 g) girildi: yalnızca kamera sayımı tutmuyor, ağırlık hatası çıkmaz.
     await expect(hata.locator('[data-kod="AGIRLIK_UYUSMAZLIGI"]')).toHaveCount(0);
     await expect(page.getByTestId("paketle")).toHaveCount(0);        // hatalı pakette onay düğmesi yok
     await expect(page.getByTestId("zorla-paketle")).toHaveCount(0);  // doğrulamayı atlamak yalnızca yöneticide
 
-    // 2) Düzelt: 5 vida koy, yeniden doğrula → onay → paketle.
-    await sahneKur([{ tip: "vida", adet: 5 }]);
+    // 2) Düzelt: 5 civata koy, yeniden doğrula → onay → paketle.
+    await sahneKur([{ tip: "civata", adet: 5 }]);
     await expect(page.getByTestId("onizleme-rozeti")).toContainText("uyuşuyor", { timeout: 15_000 });
     // Otomatik doğrulama: önizleme yeşil kalınca görüntü yakalanıp dondurulur ve doğrulama kendiliğinden kaydedilir.
     await expect(page.getByTestId("karar-onay")).toBeVisible({ timeout: 20_000 });
@@ -90,22 +91,23 @@ test.describe("Paketleme ve doğrulama", () => {
 test("paket yeşil olunca görüntü dondurulur; 'kamerayı aç' canlıya döndürür", async ({ page }) => {
   const token = await tokenAl();
   const urunler: { id: number; sku: string }[] = await (await fetch(`${API}/api/urunler`, { headers: { Authorization: `Bearer ${token}` } })).json();
-  const vida = urunler.find((u) => u.sku === "VID-M4");
-  test.skip(!vida, "Vida M4 ürünü yok (bash tools/kamera-demo.sh)");
+  const civata = urunler.find((u) => u.sku === "CIV-M6");
+  test.skip(!civata, "Civata M6 ürünü yok");
   const saglik = await fetch(`${VISION}/saglik`).then((r) => r.json()).catch(() => null);
   test.skip(!saglik, "Görüntü servisi kapalı");
+  test.skip(!(await simTanimaHazirMi()), SIM_YOK);
 
   await kutulariCevrimiciBekle(token);
   await fetch(`${VISION}/kaynak`, { method: "POST", headers: JSON_BASLIK, body: JSON.stringify({ tip: "sim" }) });
   await sahneKur([]);
 
   const no = `E2E-DON-${Date.now() % 1_000_000}`;
-  await toplanmisSiparis(token, no, vida!.id, 5);
-  await sahneKur([{ tip: "vida", adet: 5 }]);   // toplama bitti: masaya doğru paket konur
+  await toplanmisSiparis(token, no, civata!.id, 5);
+  await sahneKur([{ tip: "civata", adet: 5 }]);   // toplama bitti: masaya doğru paket konur
 
   await girisYap(page, "admin", "admin123");
   await page.goto(`/paketleme?siparis=${no}`);
-  await page.getByTestId("tarti-elle").fill("10");
+  await page.getByTestId("tarti-elle").fill("50");
 
   await expect(page.getByTestId("karar-onay")).toBeVisible({ timeout: 25_000 });
   await expect(page.getByTestId("donmus-kare")).toBeVisible();
@@ -122,18 +124,19 @@ test("paket yeşil olunca görüntü dondurulur; 'kamerayı aç' canlıya dönd�
 test("ağırlık olmadan yalnızca görüntüyle doğrulama kaydedilir ve paketlenir", async ({ page }) => {
   const token = await tokenAl();
   const urunler: { id: number; sku: string }[] = await (await fetch(`${API}/api/urunler`, { headers: { Authorization: `Bearer ${token}` } })).json();
-  const vida = urunler.find((u) => u.sku === "VID-M4");
-  test.skip(!vida, "Vida M4 ürünü yok (bash tools/kamera-demo.sh)");
+  const civata = urunler.find((u) => u.sku === "CIV-M6");
+  test.skip(!civata, "Civata M6 ürünü yok");
   const saglik = await fetch(`${VISION}/saglik`).then((r) => r.json()).catch(() => null);
   test.skip(!saglik, "Görüntü servisi kapalı");
+  test.skip(!(await simTanimaHazirMi()), SIM_YOK);
 
   await kutulariCevrimiciBekle(token);
   await fetch(`${VISION}/kaynak`, { method: "POST", headers: JSON_BASLIK, body: JSON.stringify({ tip: "sim" }) });
   await sahneKur([]);
 
   const no = `E2E-GRS-${Date.now() % 1_000_000}`;
-  await toplanmisSiparis(token, no, vida!.id, 5);
-  await sahneKur([{ tip: "vida", adet: 5 }]);
+  await toplanmisSiparis(token, no, civata!.id, 5);
+  await sahneKur([{ tip: "civata", adet: 5 }]);
 
   await girisYap(page, "admin", "admin123");
   await page.goto(`/paketleme?siparis=${no}`);

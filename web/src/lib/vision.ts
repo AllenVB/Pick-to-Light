@@ -40,8 +40,27 @@ export interface VisionSaglik {
   kameraSorunu?: "donuk" | "bekliyor" | null;
   /** Kurulum uyarıları (boş = sağlıklı): karanlik, patlak, duzensiz_isik, bulanik. */
   goruntuUyarilari?: string[];
+  /** Referans boş zemin kalibrasyonu etkin mi (diske kaydedilir, servis yeniden başlayınca korunur). */
+  zeminKalibreli?: boolean;
+  /** Tanımlı sayım alanı sayısı: 0 ise kare tamamen sayılır, değilse yalnızca alanların içi. */
+  sayimAlanlari?: number;
+  /** Kalibrasyondan sonra kamera ya da kaplar yer değiştirdi: referans kullanılmıyor, yeniden kalibre edilmeli. */
+  zeminUyumsuz?: boolean;
+  /** True ise görüntü öğretme için yeterince net değil (servis öğretmeyi reddeder). */
+  netlikDusuk?: boolean;
   /** Seçilebilir görüntü kaynakları: sim, tarayici, kamera:0 ... */
   kaynaklar?: string[];
+}
+
+/** Kameradaki sayım alanı (ör. bir kabın içi). Koordinatlar kareye oranla 0–1 arasıdır. */
+export interface SayimAlani {
+  ad: string;
+  x: number;
+  y: number;
+  /** genişlik */
+  g: number;
+  /** yükseklik */
+  h: number;
 }
 
 /** "Fotoğraf çek" sonucu: çekilen kare ve karedeki ürünlerin tespiti (aynı kareden). */
@@ -70,6 +89,31 @@ export interface FotografKaydi {
   ozet: string;
 }
 
+/** Birkaç karenin medyanıyla oturmuş sahne sayımı. */
+export interface SahneSayimi {
+  urunler: { urunId: number; urunAdi: string; adet: number }[];
+  bilinmeyen: number;
+  nesneSayisi: number;
+  kararli: boolean;
+}
+
+/** USB'deki ESP32 tartısının durumu. */
+export interface DonanimDurumu {
+  kutuphaneVar: boolean;
+  bagli: boolean;
+  port: string | null;
+  baglantiHatasi: string | null;
+  portlar: { ad: string; aciklama: string; kartOlabilir: boolean }[];
+  simulasyon: boolean;
+  somun: number | null;
+  civata: number | null;
+  gram: number | null;
+  /** true yalnızca kart taze ve doğrulanmış bir ölçüm bildiriyorsa. */
+  gecerli: boolean;
+  sonVeriSn: number | null;
+  mesaj: string | null;
+}
+
 export type DogrulamaDurumu = "dogru" | "yanlis" | "taninmadi" | "bekliyor" | "belirsiz" | "ogretilmemis";
 
 export interface DogrulamaYaniti {
@@ -86,6 +130,23 @@ export interface OgretilenProfil {
   ornekSayisi: number;
   /** Kaç kez "Örnek ekle"ye basıldı (her çekim birkaç örnek üretir). */
   cekimSayisi: number;
+}
+
+/** Bir ürüne yapılan tek öğretme çekimi. */
+export interface OgretimCekimi {
+  id: string;
+  /** Unix saniyesi; eski kayıtlarda bilinmiyor. */
+  zaman: number | null;
+  ornekSayisi: number;
+  goruntuVar: boolean;
+}
+
+export interface OgretimUrunu {
+  urunId: number;
+  ad: string;
+  ornekSayisi: number;
+  /** En yeni çekim önce. */
+  cekimler: OgretimCekimi[];
 }
 
 export interface SahneNesnesi {
@@ -146,13 +207,38 @@ export const vision = {
   fotografKayitlari: (limit = 5) => cagir<FotografKaydi[]>(`/fotograf/kayitlar?limit=${limit}`),
   fotografKaydiUrl: (id: number) => `${VISION_URL}/fotograf/kayitlar/${id}.jpg`,
   dogrula: (urunId: number) => cagir<DogrulamaYaniti>(`/dogrula/${urunId}`, {}, 2000),
+  zeminKalibreEt: (zorla = false) =>
+    cagir<{ kalibreli: boolean }>(`/kalibrasyon/zemin${zorla ? "?zorla=true" : ""}`, { method: "POST" }, 8000),
+  sahneSayimi: () => cagir<SahneSayimi>("/sahne", {}, 4000),
+  donanim: () => cagir<DonanimDurumu>("/donanim", {}, 3000),
+  donanimBaglan: (port: string) =>
+    cagir<DonanimDurumu>("/donanim/baglan", { method: "POST", body: JSON.stringify({ port }) }, 8000),
+  donanimKes: () => cagir<DonanimDurumu>("/donanim/baglan", { method: "DELETE" }),
+  donanimDara: () => cagir<{ gonderildi: string }>("/donanim/dara", { method: "POST" }),
+  zeminKalibrasyonuSil: () => cagir<{ kalibreli: boolean }>("/kalibrasyon/zemin", { method: "DELETE" }),
+  sayimAlanlari: () => cagir<{ kaynak: string; alanlar: SayimAlani[] }>("/alanlar"),
+  sayimAlanlariniKaydet: (alanlar: SayimAlani[]) =>
+    cagir<{ kaynak: string; alanlar: SayimAlani[] }>("/alanlar", { method: "PUT", body: JSON.stringify({ alanlar }) }),
   profiller: () => cagir<OgretilenProfil[]>("/profiller"),
   ogret: (urunId: number, ad: string) =>
     cagir<{ eklenenOrnek: number; toplamOrnek: number; cekimSayisi: number }>(`/ogret/${urunId}`, {
       method: "POST", body: JSON.stringify({ ad }),
     }),
+  /** Fotoğraftaki tek bir nesneyi (kutusuyla) seçilen ürünün örneği olarak öğretir; fotoğraf yeniden tanınır. */
+  fotograftanOgret: (fotografId: string, urunId: number, ad: string, kutu: number[]) =>
+    cagir<{ ogretim: { cekimSayisi: number; eklenenOrnek: number }; fotograf: FotografSonucu }>(
+      `/fotograf/${fotografId}/ogret`, { method: "POST", body: JSON.stringify({ urunId, ad, kutu }) }, 15000),
+  fotografiYenidenTani: (fotografId: string) =>
+    cagir<FotografSonucu>(`/fotograf/${fotografId}/tani`, { method: "POST" }, 8000),
   ogretmeyiGeriAl: (urunId: number) =>
     cagir<{ toplamOrnek: number; cekimSayisi: number }>(`/ogret/${urunId}/son`, { method: "DELETE" }),
+  ogretimListesi: () => cagir<OgretimUrunu[]>("/ogretim", {}, 5000),
+  ogretimGoruntuUrl: (kimlik: string) => `${VISION_URL}/ogretim/${encodeURIComponent(kimlik)}.jpg`,
+  cekimSil: (urunId: number, kimlik: string) =>
+    cagir<{ silindi: string }>(`/ogretim/${urunId}/${encodeURIComponent(kimlik)}`, { method: "DELETE" }),
+  cekimTasi: (urunId: number, kimlik: string, hedefId: number, hedefAd: string) =>
+    cagir<{ tasindi: string }>(`/ogretim/${urunId}/${encodeURIComponent(kimlik)}/tasi`,
+      { method: "POST", body: JSON.stringify({ urunId: hedefId, ad: hedefAd }) }),
   ogretileniSil: (urunId: number) => cagir<{ silindi: number }>(`/ogret/${urunId}`, { method: "DELETE" }),
   simSahne: (nesneler: SahneNesnesi[]) =>
     cagir<{ nesneler: SahneNesnesi[] }>("/sim/sahne", { method: "POST", body: JSON.stringify({ nesneler }) }),

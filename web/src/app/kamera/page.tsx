@@ -151,7 +151,8 @@ export default function KameraSayfasi() {
         </section>
       </div>
 
-      <OgretmeKarti urunler={urunler} profiller={profiller} tani={tani} bagli={bagli} yenile={profilleriYenile} />
+      <OgretmeKarti urunler={urunler} profiller={profiller} tani={tani} bagli={bagli}
+        netlikDusuk={saglik?.netlikDusuk} yenile={profilleriYenile} />
     </div>
   );
 }
