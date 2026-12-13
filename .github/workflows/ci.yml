@@ -74,7 +74,8 @@ jobs:
 
   e2e:
     name: Uçtan uca (tarayıcı)
-    runs-on: ubuntu-latest
+    # Playwright henüz ubuntu-latest (26.04) için tarayıcı sunmuyor.
+    runs-on: ubuntu-24.04
     needs: [backend, frontend]
 
     services:
@@ -141,7 +142,7 @@ jobs:
 
       - name: Kutu simülatörünü başlat
         run: |
-          dotnet run --project tools/KutuSimulatoru -- --kutu 1,2,3,4,5 > simulator.log 2>&1 &
+          dotnet run --project tools/KutuSimulatoru -- --kutu 1 --otomatik-teyit false > simulator.log 2>&1 &
           sleep 15
 
       - name: Arayüzü başlat
