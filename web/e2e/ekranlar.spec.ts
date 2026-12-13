@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { API, girisYap, girisYapArayuzden, kutulariCevrimiciBekle, tokenAl } from "./yardimcilar";
+import { API, SIM_YOK, girisYap, girisYapArayuzden, kutulariCevrimiciBekle, simTanimaHazirMi, tokenAl } from "./yardimcilar";
 
 test.describe("Ekranlar", () => {
   test.beforeAll(async () => {
@@ -29,16 +29,16 @@ test.describe("Ekranlar", () => {
   });
 
   const ADMIN_YOLLARI = ["/personeller", "/raporlar", "/urunler", "/kutular", "/hareketler", "/cihaz-olaylari", "/siparis/ice-aktar", "/kamera", "/tarti", "/donanim"];
-  const BOLUM_GIRISLERI = ["/siparisler", "/", "/stok", "/paketleme"];
+  const BOLUM_GIRISLERI = ["/siparisler", "/", "/stok", "/paketleme", "/ogretim"];
 
-  test("yan menü dört ana bölümden oluşur", async ({ page }) => {
+  test("yan menü beş ana bölümden oluşur", async ({ page }) => {
     await girisYap(page, "operator", "operator123");
     await page.goto("/");
 
     const bolumler = page.getByTestId("ana-bolum");
-    await expect(bolumler).toHaveCount(4);
+    await expect(bolumler).toHaveCount(5);
     await expect(bolumler).toHaveText([
-      /Sipariş Kontrol Paneli/, /Canlı Pano/, /Stok Durumu/, /Paketleme İşlemleri/,
+      /Sipariş Kontrol Paneli/, /Canlı Pano/, /Stok Durumu/, /Paketleme İşlemleri/, /Ürün Öğretimi/,
     ]);
     // İçinde bulunulan bölüm işaretlenir ve başlığı sayfa üstünde görünür.
     await expect(page.locator('[data-test="ana-bolum"][data-aktif="true"]')).toContainText("Canlı Pano");
@@ -192,6 +192,8 @@ test.describe("Ekranlar", () => {
   });
 
   test("yetkisiz kullanıcı giriş sayfasına yönlendirilir", async ({ page }) => {
+    // Çıkış yapılmış sekme: otomatik giriş devreye girmez.
+    await page.addInitScript(() => window.sessionStorage.setItem("ptl.cikis", "1"));
     await page.goto("/alarmlar");
     await page.waitForURL("**/giris");
     await expect(page.locator('button:has-text("Giriş yap")')).toBeVisible();
@@ -250,6 +252,7 @@ test.describe("ürün doğrulama: tanınca dondur ve onay iste", () => {
   test("ürün tanınınca görüntü donar, red canlıya döndürür, onay sonraki adıma geçirir", async ({ page }) => {
     const saglik = await fetch(`${VISION}/saglik`).then((r) => r.json()).catch(() => null);
     test.skip(!saglik, "Görüntü servisi kapalı");
+    test.skip(!(await simTanimaHazirMi()), SIM_YOK);
 
     await girisYap(page);
     await page.goto("/kamera");
@@ -296,6 +299,7 @@ test.describe("fotoğraf çek", () => {
   test("fotoğraf çekilir, görüntü donar ve karedeki ürünler adetleriyle listelenir", async ({ page }) => {
     const saglik = await fetch(`${VISION}/saglik`).then((r) => r.json()).catch(() => null);
     test.skip(!saglik, "Görüntü servisi kapalı");
+    test.skip(!(await simTanimaHazirMi()), SIM_YOK);
     const profiller: { urunId: number; ad: string }[] = await fetch(`${VISION}/profiller`).then((r) => r.json());
     const somun = profiller.find((p) => /somun/i.test(p.ad));
     const civata = profiller.find((p) => /c[iı]vata/i.test(p.ad));
@@ -330,6 +334,7 @@ test.describe("fotoğraf kaydı: kullanıcı ürün ve adedi doğrular", () => {
   async function hazirla(page: import("@playwright/test").Page, nesneler: { tip: string; adet: number }[], ad: RegExp) {
     const saglik = await fetch(`${VISION}/saglik`).then((r) => r.json()).catch(() => null);
     test.skip(!saglik, "Görüntü servisi kapalı");
+    test.skip(!(await simTanimaHazirMi()), SIM_YOK);
     const profiller: { urunId: number; ad: string }[] = await fetch(`${VISION}/profiller`).then((r) => r.json());
     const urun = profiller.find((p) => ad.test(p.ad));
     test.skip(!urun, "Ürün profili öğretilmemiş (bash tools/kamera-demo.sh)");
@@ -373,5 +378,46 @@ test.describe("fotoğraf kaydı: kullanıcı ürün ve adedi doğrular", () => {
     await expect(page.getByTestId("son-kayitlar")).toContainText("düzeltildi");
 
     await fetch(`${VISION}/sim/sahne`, { method: "POST", headers: JSON_BASLIK, body: JSON.stringify({ nesneler: [] }) });
+  });
+});
+
+test.describe("sayım alanları", () => {
+  const VISION = process.env.PTL_VISION ?? "http://localhost:5100";
+  const JSON_BASLIK = { "Content-Type": "application/json" };
+
+  test("görüntü üzerinde kabın içi çizilir, kaydedilir ve servis yalnızca o alanı sayar", async ({ page }) => {
+    const saglik = await fetch(`${VISION}/saglik`).then((r) => r.json()).catch(() => null);
+    test.skip(!saglik, "Görüntü servisi kapalı");
+
+    // Alanlar kaynağa özeldir: sanal sahnede denenir, gerçek kameranın alanlarına dokunulmaz.
+    await fetch(`${VISION}/kaynak`, { method: "POST", headers: JSON_BASLIK, body: JSON.stringify({ tip: "sim" }) });
+    await fetch(`${VISION}/alanlar`, { method: "PUT", headers: JSON_BASLIK, body: JSON.stringify({ alanlar: [] }) });
+
+    try {
+      await girisYap(page);
+      await page.goto("/kamera");
+      await page.getByTestId("sayim-alani-duzenle").click();
+
+      const katman = page.getByTestId("sayim-alani-katmani");
+      const k = (await katman.boundingBox())!;
+      await page.mouse.move(k.x + k.width * 0.1, k.y + k.height * 0.2);
+      await page.mouse.down();
+      await page.mouse.move(k.x + k.width * 0.45, k.y + k.height * 0.8, { steps: 5 });
+      await page.mouse.up();
+
+      await expect(page.getByTestId("sayim-alani")).toHaveCount(1);
+      await page.getByLabel("Alan 1 adı").fill("Sol kap");
+      await page.getByTestId("sayim-alani-kaydet").click();
+
+      await expect(page.getByTestId("sayim-alanlari")).toContainText("Yalnızca Sol kap içindeki parçalar sayılır");
+      const kayitli = await fetch(`${VISION}/alanlar`).then((r) => r.json());
+      expect(kayitli.alanlar).toHaveLength(1);
+      expect(kayitli.alanlar[0].ad).toBe("Sol kap");
+      expect(kayitli.alanlar[0].x).toBeCloseTo(0.1, 1);
+      expect(kayitli.alanlar[0].g).toBeCloseTo(0.35, 1);
+      expect((await fetch(`${VISION}/saglik`).then((r) => r.json())).sayimAlanlari).toBe(1);
+    } finally {
+      await fetch(`${VISION}/alanlar`, { method: "PUT", headers: JSON_BASLIK, body: JSON.stringify({ alanlar: [] }) });
+    }
   });
 });

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { oturumOku } from "@/lib/api";
+import { api, otomatikGirisAcik, oturumOku, oturumYaz } from "@/lib/api";
 import type { Oturum, PersonelRolu } from "@/types";
 
 /**
@@ -18,7 +18,13 @@ export function useKorumaliSayfa(gerekliRol?: PersonelRolu): Oturum | null {
 
   useEffect(() => {
     const mevcut = oturumOku();
-    if (!mevcut) router.replace("/giris");
+    if (!mevcut && otomatikGirisAcik()) {
+      api.giris("admin", "admin123")
+        // Yan menü ve sekmeler oturumu açılışta okur: sayfa oturumla yeniden yüklenir.
+        .then((o) => { oturumYaz(o); window.location.reload(); })
+        .catch(() => router.replace("/giris"));
+    }
+    else if (!mevcut) router.replace("/giris");
     else if (gerekliRol && mevcut.rol !== gerekliRol) router.replace("/");
     else setOturum(mevcut);
   }, [router, gerekliRol]);

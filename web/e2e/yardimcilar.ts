@@ -147,6 +147,33 @@ export async function urunSec(page: Page, sku: string, satir = 0) {
   await expect(secici).toHaveValue(new RegExp(sku.replace(/[-]/g, "\\-")));
 }
 
+/**
+ * Kameralı testler sanal sahneye çizilen parçaların tanınmasına dayanır. Profiller gerçek kamerayla
+ * öğretildiyse (canlı sistem) sanal çizimler tanınmaz; bu durumda test atlanır, kırmızı yanmaz.
+ */
+export async function simTanimaHazirMi(): Promise<boolean> {
+  const vision = process.env.PTL_VISION ?? "http://localhost:5100";
+  const json = { "Content-Type": "application/json" };
+  try {
+    await fetch(`${vision}/kaynak`, { method: "POST", headers: json, body: JSON.stringify({ tip: "sim" }) });
+    await fetch(`${vision}/sim/sahne`, {
+      method: "POST", headers: json, body: JSON.stringify({ nesneler: [{ tip: "civata", adet: 2 }, { tip: "somun", adet: 2 }] }),
+    });
+    for (let i = 0; i < 8; i++) {
+      await new Promise((r) => setTimeout(r, 700));
+      const sahne = (await (await fetch(`${vision}/sahne`)).json()) as { urunler: { adet: number }[]; bilinmeyen: number };
+      if (sahne.urunler.reduce((t, u) => t + u.adet, 0) >= 4 && sahne.bilinmeyen === 0) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    await fetch(`${vision}/sim/sahne`, { method: "POST", headers: json, body: JSON.stringify({ nesneler: [] }) }).catch(() => undefined);
+  }
+}
+
+export const SIM_YOK = "Profiller gerçek kamerayla öğretilmiş: sanal sahne çizimleri tanınmıyor";
+
 export function benzersizNo(onek: string) {
   return `${onek}-${Date.now().toString().slice(-6)}`;
 }

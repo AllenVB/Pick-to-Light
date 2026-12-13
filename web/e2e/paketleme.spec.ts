@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { API, girisYap, kutulariCevrimiciBekle, tokenAl } from "./yardimcilar";
+import { API, SIM_YOK, girisYap, kutulariCevrimiciBekle, simTanimaHazirMi, tokenAl } from "./yardimcilar";
 
 const VISION = process.env.PTL_VISION ?? "http://localhost:5100";
 const JSON_BASLIK = { "Content-Type": "application/json" };
@@ -37,6 +37,7 @@ test.describe("Paketleme ve doğrulama", () => {
       { id: number; sku: string }[];
     const civata = urunler.find((u) => u.sku === "CIV-M6");
     test.skip(!saglik || !civata, "Görüntü servisi ya da Civata M6 ürünü yok");
+    test.skip(!(await simTanimaHazirMi()), SIM_YOK);
 
     await kutulariCevrimiciBekle(token);
     await fetch(`${VISION}/kaynak`, { method: "POST", headers: JSON_BASLIK, body: JSON.stringify({ tip: "sim" }) });
@@ -94,6 +95,7 @@ test("paket yeşil olunca görüntü dondurulur; 'kamerayı aç' canlıya dönd�
   test.skip(!civata, "Civata M6 ürünü yok");
   const saglik = await fetch(`${VISION}/saglik`).then((r) => r.json()).catch(() => null);
   test.skip(!saglik, "Görüntü servisi kapalı");
+  test.skip(!(await simTanimaHazirMi()), SIM_YOK);
 
   await kutulariCevrimiciBekle(token);
   await fetch(`${VISION}/kaynak`, { method: "POST", headers: JSON_BASLIK, body: JSON.stringify({ tip: "sim" }) });
@@ -126,6 +128,7 @@ test("ağırlık olmadan yalnızca görüntüyle doğrulama kaydedilir ve paketl
   test.skip(!civata, "Civata M6 ürünü yok");
   const saglik = await fetch(`${VISION}/saglik`).then((r) => r.json()).catch(() => null);
   test.skip(!saglik, "Görüntü servisi kapalı");
+  test.skip(!(await simTanimaHazirMi()), SIM_YOK);
 
   await kutulariCevrimiciBekle(token);
   await fetch(`${VISION}/kaynak`, { method: "POST", headers: JSON_BASLIK, body: JSON.stringify({ tip: "sim" }) });

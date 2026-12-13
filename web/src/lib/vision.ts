@@ -40,12 +40,27 @@ export interface VisionSaglik {
   kameraSorunu?: "donuk" | "bekliyor" | null;
   /** Kurulum uyarıları (boş = sağlıklı): karanlik, patlak, duzensiz_isik, bulanik. */
   goruntuUyarilari?: string[];
-  /** Referans boş zemin kalibrasyonu etkin mi (servis yeniden başlayınca sıfırlanır). */
+  /** Referans boş zemin kalibrasyonu etkin mi (diske kaydedilir, servis yeniden başlayınca korunur). */
   zeminKalibreli?: boolean;
+  /** Tanımlı sayım alanı sayısı: 0 ise kare tamamen sayılır, değilse yalnızca alanların içi. */
+  sayimAlanlari?: number;
+  /** Kalibrasyondan sonra kamera ya da kaplar yer değiştirdi: referans kullanılmıyor, yeniden kalibre edilmeli. */
+  zeminUyumsuz?: boolean;
   /** True ise görüntü öğretme için yeterince net değil (servis öğretmeyi reddeder). */
   netlikDusuk?: boolean;
   /** Seçilebilir görüntü kaynakları: sim, tarayici, kamera:0 ... */
   kaynaklar?: string[];
+}
+
+/** Kameradaki sayım alanı (ör. bir kabın içi). Koordinatlar kareye oranla 0–1 arasıdır. */
+export interface SayimAlani {
+  ad: string;
+  x: number;
+  y: number;
+  /** genişlik */
+  g: number;
+  /** yükseklik */
+  h: number;
 }
 
 /** "Fotoğraf çek" sonucu: çekilen kare ve karedeki ürünlerin tespiti (aynı kareden). */
@@ -117,6 +132,23 @@ export interface OgretilenProfil {
   cekimSayisi: number;
 }
 
+/** Bir ürüne yapılan tek öğretme çekimi. */
+export interface OgretimCekimi {
+  id: string;
+  /** Unix saniyesi; eski kayıtlarda bilinmiyor. */
+  zaman: number | null;
+  ornekSayisi: number;
+  goruntuVar: boolean;
+}
+
+export interface OgretimUrunu {
+  urunId: number;
+  ad: string;
+  ornekSayisi: number;
+  /** En yeni çekim önce. */
+  cekimler: OgretimCekimi[];
+}
+
 export interface SahneNesnesi {
   tip: "civata" | "somun" | "rondela" | "vida";
   adet: number;
@@ -184,13 +216,29 @@ export const vision = {
   donanimKes: () => cagir<DonanimDurumu>("/donanim/baglan", { method: "DELETE" }),
   donanimDara: () => cagir<{ gonderildi: string }>("/donanim/dara", { method: "POST" }),
   zeminKalibrasyonuSil: () => cagir<{ kalibreli: boolean }>("/kalibrasyon/zemin", { method: "DELETE" }),
+  sayimAlanlari: () => cagir<{ kaynak: string; alanlar: SayimAlani[] }>("/alanlar"),
+  sayimAlanlariniKaydet: (alanlar: SayimAlani[]) =>
+    cagir<{ kaynak: string; alanlar: SayimAlani[] }>("/alanlar", { method: "PUT", body: JSON.stringify({ alanlar }) }),
   profiller: () => cagir<OgretilenProfil[]>("/profiller"),
   ogret: (urunId: number, ad: string) =>
     cagir<{ eklenenOrnek: number; toplamOrnek: number; cekimSayisi: number }>(`/ogret/${urunId}`, {
       method: "POST", body: JSON.stringify({ ad }),
     }),
+  /** Fotoğraftaki tek bir nesneyi (kutusuyla) seçilen ürünün örneği olarak öğretir; fotoğraf yeniden tanınır. */
+  fotograftanOgret: (fotografId: string, urunId: number, ad: string, kutu: number[]) =>
+    cagir<{ ogretim: { cekimSayisi: number; eklenenOrnek: number }; fotograf: FotografSonucu }>(
+      `/fotograf/${fotografId}/ogret`, { method: "POST", body: JSON.stringify({ urunId, ad, kutu }) }, 15000),
+  fotografiYenidenTani: (fotografId: string) =>
+    cagir<FotografSonucu>(`/fotograf/${fotografId}/tani`, { method: "POST" }, 8000),
   ogretmeyiGeriAl: (urunId: number) =>
     cagir<{ toplamOrnek: number; cekimSayisi: number }>(`/ogret/${urunId}/son`, { method: "DELETE" }),
+  ogretimListesi: () => cagir<OgretimUrunu[]>("/ogretim", {}, 5000),
+  ogretimGoruntuUrl: (kimlik: string) => `${VISION_URL}/ogretim/${encodeURIComponent(kimlik)}.jpg`,
+  cekimSil: (urunId: number, kimlik: string) =>
+    cagir<{ silindi: string }>(`/ogretim/${urunId}/${encodeURIComponent(kimlik)}`, { method: "DELETE" }),
+  cekimTasi: (urunId: number, kimlik: string, hedefId: number, hedefAd: string) =>
+    cagir<{ tasindi: string }>(`/ogretim/${urunId}/${encodeURIComponent(kimlik)}/tasi`,
+      { method: "POST", body: JSON.stringify({ urunId: hedefId, ad: hedefAd }) }),
   ogretileniSil: (urunId: number) => cagir<{ silindi: number }>(`/ogret/${urunId}`, { method: "DELETE" }),
   simSahne: (nesneler: SahneNesnesi[]) =>
     cagir<{ nesneler: SahneNesnesi[] }>("/sim/sahne", { method: "POST", body: JSON.stringify({ nesneler }) }),

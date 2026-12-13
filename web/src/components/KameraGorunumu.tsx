@@ -5,6 +5,8 @@ import { TespitKatmani, useTarayiciKamera } from "@/components/TarayiciKamera";
 import { oturumOku } from "@/lib/api";
 import { vision, type FotografKaydi, type FotografSonucu, type SahneNesnesi, type TaniYaniti, type VisionSaglik } from "@/lib/vision";
 import { useToast } from "@/components/Toast";
+import { FotograftanOgret } from "@/components/FotograftanOgret";
+import { SayimAlaniKatmani, SayimAlaniPaneli, useSayimAlanlari } from "@/components/SayimAlanlari";
 
 const SAHNELER: { ad: string; nesneler: SahneNesnesi[] }[] = [
   { ad: "3 civata", nesneler: [{ tip: "civata", adet: 3 }] },
@@ -30,19 +32,23 @@ const KALITE_ACIKLAMA: Record<string, string> = {
   bulanik: "Görüntü bulanık: kamera odağını ayarlayın ya da lensi temizleyin.",
 };
 
-export function KameraGorunumu({ saglik, tani, yenile, dondurulmus }: {
+export function KameraGorunumu({ saglik, tani, yenile, dondurulmus, otomatikAc = false }: {
   /** Doluysa canlı görüntü yerine bu donmuş kare gösterilir (ürün onayı beklerken). */
   dondurulmus?: string | null;
   saglik: VisionSaglik | null | undefined;
   tani: TaniYaniti | null;
   /** Kaynak değiştikten sonra üst sayfanın sağlık/tanı bilgisini hemen tazelemesi için. */
   yenile: () => void;
+  /** Tarayıcı kamerası izin verilmemiş olsa da kendiliğinden açılmaya çalışılır. */
+  otomatikAc?: boolean;
 }) {
   const toast = useToast();
   const kamera = useTarayiciKamera();
   const [degistiriliyor, setDegistiriliyor] = useState(false);
   const [foto, setFoto] = useState<FotografSonucu | null>(null);
   const [cekiliyor, setCekiliyor] = useState(false);
+  // Fotoğraftan öğretme: nesneler numaralanır, yanlış/tanınmayan nesne doğru ürünle öğretilir.
+  const [ogretModu, setOgretModu] = useState(false);
 
   // Kayıt: Kaydet → "ürün ve adet doğru mu?" → (gerekirse düzelt) → kaydedildi
   const [kayitAsama, setKayitAsama] = useState<"yok" | "onay" | "duzelt" | "kaydedildi">("yok");
@@ -82,32 +88,42 @@ export function KameraGorunumu({ saglik, tani, yenile, dondurulmus }: {
 
   function fotografiKapat() {
     setFoto(null);
+    setOgretModu(false);
     setKayitAsama("yok");
     setSonKayit(null);
   }
 
   /** Şu anki kareyi çeker, görüntüyü dondurur ve karedeki ürünleri tespit eder. */
-  async function fotografCek() {
+  async function fotografCek(): Promise<boolean> {
     setCekiliyor(true);
     try {
       const sonuc = await vision.fotografCek();
-      if (sonuc) { setFoto(sonuc); setKayitAsama("yok"); setSonKayit(null); }
-      else toast("Görüntü servisine ulaşılamadı.", "hata");
+      if (sonuc) { setFoto(sonuc); setKayitAsama("yok"); setSonKayit(null); return true; }
+      toast("Görüntü servisine ulaşılamadı.", "hata");
     } catch (h) {
       toast(h instanceof Error ? h.message : "Fotoğraf çekilemedi.", "hata");
     } finally {
       setCekiliyor(false);
     }
+    return false;
+  }
+
+  /** "Öğret": fotoğraf yoksa önce çeker, sonra fotoğraftaki nesneleri öğretme panelini açar. */
+  async function ogretmeyiAc() {
+    if (foto || await fotografCek()) { setOgretModu(true); setKayitAsama("yok"); }
   }
 
   const bagli = !!saglik;
   const kaynak = saglik?.kaynak ?? null;
   const tarayici = kaynak === "tarayici";
+  const sayim = useSayimAlanlari(bagli ? kaynak : null, yenile);
 
   // Kaynak başka bir yerden (ya da önceki oturumdan) tarayıcıya ayarlıysa ve izin daha önce verilmişse
   // kamera sessizce açılır; izin yoksa kullanıcı "Kamerayı aç" der.
   useEffect(() => {
     if (!tarayici || kamera.durum !== "kapali") return;
+    // Toplama ekranında kamera sorulmadan açılır: izin yoksa tarayıcı penceresini burada gösterir.
+    if (otomatikAc) { kamera.baslat(); return; }
     navigator.permissions?.query({ name: "camera" as PermissionName })
       .then((p) => { if (p.state === "granted") kamera.baslat(); })
       .catch(() => undefined);
@@ -199,11 +215,21 @@ export function KameraGorunumu({ saglik, tani, yenile, dondurulmus }: {
           )}
           <span className="ipucu">
             {saglik?.zeminKalibreli
-              ? "Zemin kalibreli. Kamera ya da ışık değişirse yeniden kalibre edin."
-              : "İsteğe bağlı: zemin boşken bir kez kalibre etmek tanımayı güçlendirir."}
+              ? "Zemin kalibreli. Kamera, kaplar ya da ışık yer değiştirirse yeniden kalibre edin."
+              : "Kaplar boşken bir kez kalibre edin: kabın kenarı ve gölgesi zemin sayılır, ürün sanılmaz."}
           </span>
         </div>
       )}
+
+      {bagli && saglik?.zeminUyumsuz && (
+        <p className="rounded-lg border border-durum-sari/40 bg-durum-sari/10 px-3 py-2 text-sm text-durum-sari"
+          data-test="zemin-uyumsuz">
+          Kalibrasyondan sonra kamera ya da kaplar yer değiştirmiş; kayıtlı boş hal artık kullanılmıyor.
+          Kaplar boşken <b>Boş zemini kalibre et</b> ile yeniden kaydedin.
+        </p>
+      )}
+
+      {bagli && !foto && !dondurulmus && <SayimAlaniPaneli {...sayim} />}
 
       <div className="relative aspect-[4/3] w-full overflow-hidden rounded-lg border border-zemin-cizgi bg-neutral-800">
         {!bagli && <div className="flex h-full items-center justify-center text-sm text-slate-500">görüntü yok</div>}
@@ -239,7 +265,7 @@ export function KameraGorunumu({ saglik, tani, yenile, dondurulmus }: {
           <div className="absolute inset-0 bg-neutral-800" data-test="fotograf-karesi">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={foto.goruntu} alt="Çekilen fotoğraf" className="h-full w-full object-contain" />
-            <TespitKatmani tespitler={foto.tespitler} />
+            <TespitKatmani tespitler={foto.tespitler} numarali={ogretModu} />
             <span className="absolute left-2 top-2 rounded bg-neutral-900/80 px-2 py-1 text-xs font-bold text-white">
               FOTOĞRAF
             </span>
@@ -255,20 +281,31 @@ export function KameraGorunumu({ saglik, tani, yenile, dondurulmus }: {
             </span>
           </div>
         )}
+
+        {bagli && <SayimAlaniKatmani alanlar={sayim.alanlar} taslak={sayim.taslak} setTaslak={sayim.setTaslak} />}
       </div>
 
       {bagli && (
         <div className="flex flex-wrap items-center gap-2">
           {!foto ? (
-            <button className="dugme" disabled={cekiliyor || degistiriliyor} onClick={fotografCek}
-              data-test="fotograf-cek">
-              {cekiliyor ? "Çekiliyor…" : "📷 Fotoğraf çek"}
-            </button>
+            <>
+              <button className="dugme" disabled={cekiliyor || degistiriliyor} onClick={fotografCek}
+                data-test="fotograf-cek">
+                {cekiliyor ? "Çekiliyor…" : "📷 Fotoğraf çek"}
+              </button>
+              <button className="dugme-ikincil" disabled={cekiliyor || degistiriliyor} onClick={ogretmeyiAc}
+                title="Tanınmayan ya da yanlış tanınan ürünü fotoğraftan öğretin" data-test="fotograf-ogret">
+                🎓 Öğret
+              </button>
+            </>
           ) : (
             <>
               <button className="dugme" disabled={cekiliyor} onClick={fotografCek} data-test="fotograf-yeniden">
                 {cekiliyor ? "Çekiliyor…" : "Yeniden çek"}
               </button>
+              {!ogretModu && (
+                <button className="dugme-ikincil" onClick={ogretmeyiAc} data-test="fotograf-ogret">🎓 Öğret</button>
+              )}
               <button className="dugme-ikincil" onClick={fotografiKapat} data-test="fotograf-kapat">
                 Canlıya dön
               </button>
@@ -279,6 +316,8 @@ export function KameraGorunumu({ saglik, tani, yenile, dondurulmus }: {
           )}
         </div>
       )}
+
+      {foto && ogretModu && <FotograftanOgret foto={foto} setFoto={setFoto} kapat={() => setOgretModu(false)} />}
 
       {foto && (
         <div className="rounded-lg border border-zemin-cizgi bg-zemin p-3" data-test="fotograf-sonucu">

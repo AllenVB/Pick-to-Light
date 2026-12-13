@@ -7,7 +7,7 @@ using PickToLight.Domain.Enums;
 namespace PickToLight.Infrastructure.Persistence;
 
 /// <summary>
-/// Boş veritabanı için başlangıç verisi: 2 personel ve depodaki ürünler (Civata M6, Somun M6).
+/// Boş veritabanı için başlangıç verisi: 2 personel ve depodaki ürünler (Civata M6, Somun M6, Pil, Kancalı Vida).
 /// Entegrasyon testleri (<c>testVerisi</c>) kendi geçici veritabanlarında genel bir test seti kullanır.
 /// </summary>
 public static class VeriTohumlama
@@ -48,14 +48,17 @@ public static class VeriTohumlama
     }
 
     /// <summary>
-    /// Depodaki gerçek ürünler: Civata M6 ve Somun M6, tek cihazlı K-01 kutusunda iki bölme.
+    /// Depodaki gerçek ürünler: Civata M6 ve Somun M6 tek cihazlı K-01 kutusunda iki bölme; Pil ve Kancalı Vida kutusuz.
     /// Yeni ürün eklendiğinde buraya da eklenir.
     /// </summary>
     private static async Task DepoSetiAsync(AppDbContext db, CancellationToken ct)
     {
         var civata = new Urun { Sku = "CIV-M6", Ad = "Civata M6", BirimAgirlikG = 10m, GuvenlikStogu = 10 };
         var somun = new Urun { Sku = "SOM-M6", Ad = "Somun M6", BirimAgirlikG = 5m, GuvenlikStogu = 10 };
-        db.Urunler.AddRange(civata, somun);
+        db.Urunler.AddRange(civata, somun,
+            // Henüz kutuya yerleştirilmedi; birim ağırlıkları tartılınca girilecek.
+            new Urun { Sku = "PIL", Ad = "Pil", GuvenlikStogu = 10 },
+            new Urun { Sku = "VID-KNC", Ad = "Kancalı Vida", GuvenlikStogu = 10 });
         await db.SaveChangesAsync(ct);
 
         var ana = YeniKutu("K-01", civata.Id, "A0:B1:C2:D3:E4:01", "C1-R1");

@@ -13,6 +13,7 @@ import { defineConfig, devices } from "@playwright/test";
 export default defineConfig({
   testDir: "./e2e",
   globalSetup: "./e2e/global-hazirlik.ts",
+  globalTeardown: "./e2e/global-bitis.ts",
   timeout: 60_000,
   // Geliştirme sunucusu sayfaları ilk istekte derler; soğuk başlangıçta bir
   // iddianın 10 saniyede sonuçlanmaması testin hatası değil, derleme süresidir.

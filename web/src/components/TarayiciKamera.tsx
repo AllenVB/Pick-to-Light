@@ -131,7 +131,11 @@ export function useTarayiciKamera() {
 }
 
 /** Tespit edilen nesnelerin çevresine kutu ve ürün adı çizer (kutular 640×480 çerçevenin pikselleridir). */
-export function TespitKatmani({ tespitler }: { tespitler: Tespit[] }) {
+export function TespitKatmani({ tespitler, numarali = false }: {
+  tespitler: Tespit[];
+  /** Öğretmede nesneleri listeyle eşleştirmek için etiketlerin başına #1, #2… yazılır. */
+  numarali?: boolean;
+}) {
   return (
     <div className="pointer-events-none absolute inset-0" aria-hidden>
       {tespitler.map((t, i) => {
@@ -145,7 +149,7 @@ export function TespitKatmani({ tespitler }: { tespitler: Tespit[] }) {
             }}>
             <span className={`absolute -top-5 left-0 whitespace-nowrap rounded px-1 text-[10px] font-bold text-white ${
               taninan ? "bg-durum-yesil/90" : "bg-durum-kirmizi/90"}`}>
-              {taninan ? `${t.urunAdi} %${Math.round(t.guven * 100)}` : "bilinmiyor"}
+              {numarali ? `#${i + 1} ` : ""}{taninan ? `${t.urunAdi} %${Math.round(t.guven * 100)}` : "bilinmiyor"}
             </span>
           </div>
         );

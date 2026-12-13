@@ -39,6 +39,11 @@ async function aktifSiparisleriIptalEt() {
 }
 
 export default async function hazirla() {
+  // Kameralı testler kaynağı sanal sahneye alır; koşu sonunda geri verilir (global-bitis.ts).
+  const vision = process.env.PTL_VISION ?? "http://localhost:5100";
+  const saglik = await fetch(`${vision}/saglik`).then((r) => r.json()).catch(() => null);
+  if (saglik?.kaynak) process.env.PTL_ONCEKI_KAYNAK = saglik.kaynak;
+
   const temel = process.env.PTL_WEB ?? "http://localhost:3000";
 
   await aktifSiparisleriIptalEt();
