@@ -31,9 +31,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
+import agirlik
 import donanim
 import kaynak as kaynak_modulu
+import takip
 import tanima
+import yolo_hibrit
 
 MIN_GUVEN = float(os.environ.get("VISION_MIN_GUVEN", "0.5"))
 PROFIL_DOSYASI = Path(os.environ.get("VISION_PROFIL", Path(__file__).with_name("profiller.json")))
@@ -43,6 +46,8 @@ KALIBRASYON_DIZINI = Path(os.environ.get("VISION_KALIBRASYON_DIZINI", PROFIL_DOS
 PENCERE_SN = 3.0   # baskın ürün son bu kadar saniyenin analizlerinden oylanır
 
 depo = tanima.ProfilDeposu(PROFIL_DOSYASI)
+hibrit = yolo_hibrit.HibritTanima()
+takipci = takip.NesneTakipci()
 # "Fotoğraf çek" ile çekilen son fotoğraflar (kaydet bunlara id ile başvurur; en eskisi düşer).
 fotograflar: dict[str, dict] = {}
 FOTOGRAF_SAKLAMA = 12
@@ -81,7 +86,7 @@ def _tani(kare: np.ndarray, kaynak_adi: str | None) -> list[tanima.Tespit]:
     """Kaynağın zemin kalibrasyonu ve sayım alanlarıyla tanıma (alan dışı yok sayılır)."""
     zemin, _ = tanima.zemin_uyarla(kare, _aktif_zemin(kaynak_adi))
     hazir = tanima.alan_disini_sil(kare, _aktif_alanlar(kaynak_adi), zemin)
-    return tanima.tani(hazir, depo, min_guven=MIN_GUVEN, zemin_bgr=zemin)
+    return hibrit.tani(hazir, depo, min_guven=MIN_GUVEN, zemin_bgr=zemin)
 
 
 def _dosya_adi(kaynak_adi: str) -> str:
@@ -186,16 +191,16 @@ def _analiz_dongusu():
                 kalibreli = zemin is not None
                 zemin, uyumlu = tanima.zemin_uyarla(kare, zemin)
                 kare = tanima.alan_disini_sil(kare, alanlar, zemin)
-                t = tanima.tani(kare, depo, min_guven=MIN_GUVEN, zemin_bgr=zemin)
+                t_ham = hibrit.tani(kare, depo, min_guven=MIN_GUVEN, zemin_bgr=zemin)
                 zaman = time.time()
                 sayac += 1
                 kalite = netlik = None
-                if sayac % 5 == 1:   # kalite denetimi her karede gerekmez
-                    nesneler = tanima.nesneleri_bul(kare, zemin_bgr=zemin)
-                    kalite = tanima.goruntu_kalitesi(kare, nesneler)
-                    netlik = tanima.kare_netligi(kare, nesneler)
+                if sayac % 5 == 1:   # kalite denetimi her karede gerekmez; mevcut tespit kutuları yeniden kullanılır
+                    kalite = tanima.goruntu_kalitesi(kare, t_ham)
+                    netlik = tanima.kare_netligi(kare, t_ham)
                 with durum_kilidi:
                     if durum["kaynak"] is kaynak:
+                        t = takipci.guncelle(t_ham, min_guven=MIN_GUVEN, zaman=zaman)
                         durum["analizler"].append({"zaman": zaman, "tespitler": t})
                         if kalibreli:
                             durum["zemin_uyum"].append(uyumlu)
@@ -251,6 +256,7 @@ def _yanit(tespitler: list[tanima.Tespit], oylanan: dict | None, kaynak_adi: str
         "tespitler": [t.sozluk() for t in tespitler],
         "baskin": oylanan,
         "toplamAdet": oylanan["adet"] if oylanan else 0,
+        "uyarilar": tanima.sahne_uyarilari(tespitler),
     }
 
 
@@ -281,6 +287,8 @@ def saglik():
         "zeminUyumsuz": zemin_kalibreli and len(uyum) >= 4 and uyum.count(False) * 2 > len(uyum),
         # True ise öğretme reddedilir (görüntü öğretmek için yeterince net değil).
         "netlikDusuk": netlik_dusuk,
+        # Hibrit tanıma arka ucu (OpenCV veya yüklü YOLO-seg modeli).
+        "hibrit": hibrit.durum(),
     }
 
 
@@ -300,6 +308,7 @@ def zemin_kalibre(zorla: bool = False):
         durum["zeminler"][kaynak.ad] = kare.copy()
         durum["analizler"].clear()
         durum["zemin_uyum"].clear()
+        takipci.sifirla()
     _kalibrasyonu_kaydet(kaynak.ad)
     return {"kalibreli": True, "kaynak": kaynak.ad, "genislik": int(kare.shape[1]), "yukseklik": int(kare.shape[0])}
 
@@ -313,6 +322,7 @@ def zemin_kalibrasyon_sil():
             durum["zeminler"].pop(kaynak.ad, None)
             durum["analizler"].clear()
             durum["zemin_uyum"].clear()
+            takipci.sifirla()
         kaynak_adi = kaynak.ad if kaynak is not None else ""
     if kaynak_adi:
         _kalibrasyonu_kaydet(kaynak_adi)
@@ -361,6 +371,7 @@ def alanlari_kaydet(istek: AlanIstek):
         else:
             durum["alanlar"].pop(kaynak.ad, None)
         durum["analizler"].clear()
+        takipci.sifirla()
     _kalibrasyonu_kaydet(kaynak.ad)
     return {"kaynak": kaynak.ad, "alanlar": alanlar}
 
@@ -381,6 +392,7 @@ def kaynak_sec(istek: KaynakIstek):
         durum["zemin_uyum"].clear()
         durum["kalite"] = []
         durum["netlik_dusuk"] = False
+        takipci.sifirla()
         kaynak_adlari = sorted(durum["kaynaklar"])
     return {"kaynak": yeni.ad, "kaynaklar": kaynak_adlari}
 
@@ -443,6 +455,11 @@ def tani_et(kutuId: int | None = None):
         kare = _kare()
         t = _tani(kare, kaynak.ad if kaynak else None)
         return _yanit(t, tanima.baskin_urun(t, MIN_GUVEN), kaynak.ad if kaynak else None)
+
+    son = taze[-1]["tespitler"]
+    # Nesneler kamera karşısından kaldırıldıysa (son 2 kare boşsa) eski tespitler ekranda kalmasın.
+    if len(taze) >= 2 and not taze[-1]["tespitler"] and not taze[-2]["tespitler"]:
+        return _yanit([], None, kaynak.ad if kaynak else None)
 
     oylar = Counter()
     for a in taze:
@@ -553,7 +570,55 @@ def sahne():
         "nesneSayisi": sum(u["adet"] for u in urunler) + medyan_bilinmeyen,
         "kararli": kararli,
         "kareSayisi": len(sayimlar),
+        "uyarilar": tanima.sahne_uyarilari(taze[-1]["tespitler"]),
     }
+
+
+class AgirlikDogrulamaIstek(BaseModel):
+    birimAgirliklar: dict[str, float] | None = None
+    olculenGram: float | None = None
+    olcumGecerli: bool | None = None
+    mutlakToleransG: float = agirlik.VARSAYILAN_MUTLAK_TOLERANS_G
+    oransalTolerans: float = agirlik.VARSAYILAN_ORANSAL_TOLERANS
+
+
+def _agirlik_dogrula(istek: AgirlikDogrulamaIstek | None = None) -> dict:
+    simdi = time.time()
+    with durum_kilidi:
+        kaynak = durum["kaynak"]
+        taze = [a for a in durum["analizler"] if simdi - a["zaman"] <= PENCERE_SN]
+    tespitler = taze[-1]["tespitler"] if taze else _tani(_kare(), kaynak.ad if kaynak else None)
+    tarti_ozet = donanim.tarti.ozet()
+    olculen = tarti_ozet["gram"] if istek is None or istek.olculenGram is None else istek.olculenGram
+    gecerli = tarti_ozet["gecerli"] if istek is None or istek.olcumGecerli is None else istek.olcumGecerli
+    bagli = donanim.baglanti.bagli or (istek is not None and istek.olculenGram is not None)
+    sonuc = agirlik.dogrula(
+        tespitler,
+        olculen_gram=olculen,
+        olcum_gecerli=bool(gecerli),
+        donanim_bagli=bagli,
+        birim_agirliklar=None if istek is None else istek.birimAgirliklar,
+        mutlak_tolerans_g=agirlik.VARSAYILAN_MUTLAK_TOLERANS_G if istek is None else istek.mutlakToleransG,
+        oransal_tolerans=agirlik.VARSAYILAN_ORANSAL_TOLERANS if istek is None else istek.oransalTolerans,
+        min_guven=MIN_GUVEN,
+    )
+    return {
+        "kaynak": kaynak.ad if kaynak is not None else "",
+        "tespitSayisi": len(tespitler),
+        **sonuc.sozluk(),
+    }
+
+
+@app.get("/dogrulama/agirlik")
+def agirlik_dogrulama_get():
+    """Canlı kamera tespitleri ile bağlı USB tartı ölçümünü çapraz doğrular."""
+    return _agirlik_dogrula()
+
+
+@app.post("/dogrulama/agirlik")
+def agirlik_dogrulama_post(istek: AgirlikDogrulamaIstek):
+    """İsteğe bağlı birim ağırlık/tolerans parametreleriyle kamera–ağırlık çapraz doğrulaması yapar."""
+    return _agirlik_dogrula(istek)
 
 
 def _fotograf_yaniti(fotograf_id: str, foto: dict, tespitler: list[tanima.Tespit]) -> dict:
@@ -882,6 +947,7 @@ def ogretim_goruntusu(kimlik: str):
 def _canli_sayimi_tazele() -> None:
     with durum_kilidi:
         durum["analizler"].clear()
+        takipci.sifirla()
 
 
 @app.delete("/ogretim/{urun_id}/{kimlik}")
@@ -918,4 +984,5 @@ def sim_sahne(istek: SahneIstek):
             raise HTTPException(409, "Gerçek kamera kullanılıyor; sanal sahne ayarlanamaz.")
         kaynak.sahne(istek.nesneler)
         durum["analizler"].clear()
+        takipci.sifirla()
     return {"nesneler": istek.nesneler}

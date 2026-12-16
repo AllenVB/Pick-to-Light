@@ -58,6 +58,16 @@ AYKIRI_Z_ESIK = 3.65
 AYKIRI_Z_KATSAYI = 0.8
 DELIK_UYUSMAZLIK_CEZASI = 1.6
 
+# Belirsizlik ve çakışma eşikleri (ortam değişkenleriyle yapılandırılabilir).
+MIN_GUVEN_FARK = float(os.environ.get("VISION_MIN_GUVEN_FARK", "0.15"))
+TEKRAR_IOU_ESIK = float(os.environ.get("VISION_TEKRAR_IOU", "0.65"))
+
+# Kullanıcıya gösterilen standart belirsizlik / temas / üst üste uyarı metinleri.
+UYARI_TANINAMADI = "Nesne güvenilir şekilde tanımlanamadı."
+UYARI_TEMAS = "Ürünler birbirine temas ediyor olabilir."
+UYARI_UST_USTE = "Ürünler üst üste bulunuyor olabilir."
+UYARI_AYIRIN = "Lütfen ürünleri ayırarak tekrar deneyiniz."
+
 # Çoklu-küme (multi-prototype) sınırları: bir ürün birden fazla belirgin duruş/görünümle
 # öğretildiyse (ör. yatay + dik civata) otomatik olarak en fazla bu kadar alt-kümeye ayrılır.
 AZAMI_ALT_KUME = 3
@@ -87,6 +97,7 @@ class Nesne:
     alan: float
     ozellik: np.ndarray
     kontur: np.ndarray = field(repr=False, default_factory=lambda: np.zeros((0, 1, 2), np.int32))
+    kaynak_durum: str = "tekil"                # tekil | temas | ust_uste
 
 
 @dataclass
@@ -96,11 +107,14 @@ class Tespit:
     guven: float
     kutu: tuple[int, int, int, int]
     alan: float
+    durum: str = "tanindi"                     # tanindi | bilinmiyor | belirsiz | temas | ust_uste
+    uyarilar: list[str] = field(default_factory=list)
 
     def sozluk(self) -> dict:
         return {
             "urunId": self.urun_id, "urunAdi": self.urun_adi, "guven": round(self.guven, 3),
             "kutu": list(self.kutu), "alan": round(self.alan, 1),
+            "durum": self.durum, "uyarilar": list(self.uyarilar),
         }
 
 
@@ -475,7 +489,15 @@ def _golge_temizle(
                 lh = cv2.cvtColor(kare_ham_bgr[py0:py1, px0:px1], cv2.COLOR_BGR2LAB)[..., 0].astype(np.float32)
                 gh = np.hypot(cv2.Sobel(lh, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(lh, cv2.CV_32F, 0, 1, ksize=3))
                 gh = gh[y - py0:y - py0 + h, x - px0:x - px0 + w]
-                ps = (cv2.dilate(pen_u8, inc_cekirdek) > 0) & (cv2.erode(pen_u8, inc_cekirdek) == 0)
+                # Penumbra yüksek gradyanlı dış kenarı hariç tuttuğu için gerçek metal kenarını
+                # doğrudan bileşenin penumbra'ya komşu dış sınırında ölç.
+                bolge_u8 = bolge.astype(np.uint8) * 255
+                bolge_sinir = (cv2.dilate(bolge_u8, inc_cekirdek) > 0) & (cv2.erode(bolge_u8, inc_cekirdek) == 0)
+                k_yakin = _cekirdek_boyutu(maske.shape, 7, 5)
+                yakin_cek = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_yakin, k_yakin))
+                ps = bolge_sinir & (cv2.dilate(pen_u8, yakin_cek) > 0)
+                if not np.any(ps):
+                    ps = (cv2.dilate(pen_u8, inc_cekirdek) > 0) & (cv2.erode(pen_u8, inc_cekirdek) == 0)
                 if np.any(ps):
                     g_p90 = float(np.percentile(gh[ps], 90))
                     dl_pen = float(np.percentile(abs_dl[penumbra], 90))
@@ -572,9 +594,11 @@ def nesneleri_bul(
 
         # Zemin ışık haritasının kusurundan (köşe kararması, hafif gölge) doğan soluk lekeler gerçek bir
         # nesne değildir: gerçek parçanın zeminden farkı eşiğin belirgin biçimde üstündedir.
-        leke = np.zeros(maske.shape, np.uint8)
-        cv2.drawContours(leke, [kontur], -1, 255, thickness=cv2.FILLED)
-        if np.percentile(fark8[leke > 0], 90) < SOLUK_LEKE_FARKI:
+        # Tüm kare yerine konturun sınırlayıcı ROI'si kullanılır (hem daha hızlı hem ~50× az bellek).
+        bx, by, bw, bh = cv2.boundingRect(kontur)
+        leke = np.zeros((bh, bw), np.uint8)
+        cv2.drawContours(leke, [kontur - np.array([bx, by])], -1, 255, thickness=cv2.FILLED)
+        if np.percentile(fark8[by:by + bh, bx:bx + bw][leke > 0], 90) < SOLUK_LEKE_FARKI:
             continue
 
         # Delik: bu konturun altındaki, alanı makul büyüklükte alt konturlar.
@@ -591,16 +615,27 @@ def nesneleri_bul(
             alt = hiyerarsi[alt][0]
 
         nesne = Nesne(
-            kutu=cv2.boundingRect(kontur), alan=float(alan),
+            kutu=(bx, by, bw, bh), alan=float(alan),
             ozellik=_ozellik_cikar(kontur, alan, kare_alani, hsv, maske, delik), kontur=kontur,
         )
         if siniflandir is not None:
             _, _, tek_guven = siniflandir(nesne.ozellik)
             doluluk = float(nesne.ozellik[5])
-            # Tanınamayan blob ya da belirgin temas şüphesi (birden fazla delik veya düşük güvenli
-            # içbükey boyun). Yüksek güvenle (>= 0.78) tanınan tekil civata/vidalarda gereksiz
-            # ayırma çağrısı yapılmaz.
-            if tek_guven < min_guven or delik_sayisi >= 2 or (doluluk < 0.88 and tek_guven < 0.78):
+            # İç kontrast kontrolü: parlaklık (L) dağılımı çift-seviyeli ise (ör. rondela üstünde
+            # koyu vida) tekil blob yüksek güven alsa bile ayrıştırma denenmelidir.
+            roi_l = lab_duz[by:by + bh, bx:bx + bw, 0]
+            l_px = roi_l[(leke > 0) & (maske[by:by + bh, bx:bx + bw] > 0)]
+            ic_kontrast = (
+                len(l_px) >= 40
+                and float(np.percentile(l_px, 90) - np.percentile(l_px, 10)) >= 38.0
+            )
+            # Tanınamayan blob ya da belirgin temas/üst-üste şüphesi (birden fazla delik, içbükey
+            # boyun, tek delikli ama uzamış/yuvarlaklığı bozulmuş parça veya güçlü iç kontrast).
+            delikli_uzamis = delik_sayisi >= 1 and (float(nesne.ozellik[4]) < 0.72 or float(nesne.ozellik[6]) > 0.35)
+            if (tek_guven < min_guven or delik_sayisi >= 2
+                    or (doluluk < 0.88 and tek_guven < 0.82)
+                    or (delikli_uzamis and tek_guven < 0.94)
+                    or (ic_kontrast and tek_guven < 0.95)):
                 parcalar = _degenleri_ayir(
                     kontur, kare_alani, hsv, maske,
                     lab_duz=lab_duz, siniflandir=siniflandir, min_guven=min_guven,
@@ -610,26 +645,34 @@ def nesneleri_bul(
                     taninan_guvenler = [g for g in guvenler if g >= min_guven]
                     taninan_renk = np.mean([_renk(p) for p, g in zip(parcalar, guvenler) if g >= min_guven], axis=0) \
                         if taninan_guvenler else None
-                    # Tanınmayan kalan parçalar ürünlerden farklı renkte mi (değen yabancı cisim)? Aynı renkse
-                    # büyük olasılıkla tek bir öğretilmemiş parçanın kendi parçalarıdır.
+                    # Tanınmayan kalan parçalar ürünlerden farklı renkte mi (değen yabancı cisim)
+                    # veya delikli halka-merkezli üst-üste ayrımından mı geldi (aynı metal gri somun+civata)?
                     kalan_yabanci = taninan_renk is not None and all(
                         float(np.linalg.norm(_renk(p) - taninan_renk)) >= YABANCI_RENK_FARKI
                         for p, g in zip(parcalar, guvenler) if g < min_guven
                     )
+                    kabul_esik = max(min_guven, 0.55)
+                    delik_ust_uste = (
+                        delik_sayisi >= 1
+                        and any(p.ozellik[7] >= 0.5 and g >= kabul_esik for p, g in zip(parcalar, guvenler))
+                    )
                     # Kısmi kabul + tek-nesne aşırı bölme koruması:
                     # - Tekil blob tanınamıyorsa: en az 1 parça yüksek güvenle (>= max(min_guven, 0.55))
-                    #   tanınmalı VE tanınmayan parçalar ürünlerden farklı renkte olmalıdır (değen yabancı
-                    #   cisim yanında gerçek ürünler kurtarılır; ama aynı metalden öğretilmemiş bir ürün,
-                    #   ör. kancalı vida, parçalanıp kıvrımı yanlışlıkla somun/vida sayılmaz).
+                    #   tanınmalı VE (tanınmayan parçalar farklı renkte olmalı YA DA delikli bir
+                    #   somun/rondela üstten güvenle çıkarılmış olmalıdır).
                     # - Tekil blob zaten tanınıyorsa: en az 2 parça yüksek güvenle tanınmalıdır (tek
                     #   civata/somun asla ikiye bölünmez).
-                    kabul_esik = max(min_guven, 0.55)
                     kabul = (
                         (tek_guven < min_guven and len(taninan_guvenler) >= 1 and max(taninan_guvenler) >= kabul_esik
-                         and kalan_yabanci)
+                         and (kalan_yabanci or delik_ust_uste))
+                        or (delik_ust_uste and tek_guven < 0.78 and max(taninan_guvenler) >= tek_guven + 0.10)
                         or (tek_guven >= min_guven and len(taninan_guvenler) >= 2 and min(taninan_guvenler) >= kabul_esik)
                     )
                     if kabul:
+                        durum_etiket = "ust_uste" if len(taninan_guvenler) < len(parcalar) else "temas"
+                        for p in parcalar:
+                            if p.kaynak_durum == "tekil":
+                                p.kaynak_durum = durum_etiket
                         sonuc.extend(parcalar)
                         continue
         sonuc.append(nesne)
@@ -772,7 +815,7 @@ def _renkten_ayir(
             c0 = oz[et == 0].mean(axis=0)
         if np.any(et == 1):
             c1 = oz[et == 1].mean(axis=0)
-    if float(np.linalg.norm(c0 - c1)) < 26.0:
+    if float(np.linalg.norm(c0 - c1)) < 20.0:
         return []
 
     k_morf = max(3, int(round(3 * olcek)) | 1)
@@ -926,6 +969,76 @@ def _eksen_kesim_adaylari(
     return sonuclar
 
 
+def _delik_halka_ayir(
+    dolu: np.ndarray, maske_roi: np.ndarray, x0: int, y0: int, x1: int, y1: int,
+    kare_alani: float, hsv: np.ndarray, maske: np.ndarray,
+) -> list[Nesne]:
+    """
+    Aynı renkteki üst üste parçalarda (ör. çelik gri civatanın üstünde çelik gri somun ya da
+    vidanın üstünde rondela) tek bir yuvarlak iç delik varsa, deliğin merkezinden 36 açısal ışınla
+    halkanın doğal dış yarıçapını tahmin eder ve halkayı alttaki/bitişik parçadan ayırır.
+    """
+    bos = ((dolu > 0) & (maske_roi == 0)).astype(np.uint8)
+    konturlar, _ = cv2.findContours(bos, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    min_delik = max(18.0, 0.00010 * kare_alani)
+    adaylar = []
+    for k in konturlar:
+        a = cv2.contourArea(k)
+        if a < min_delik:
+            continue
+        cevre = cv2.arcLength(k, True)
+        yuv = 4.0 * math.pi * a / (cevre * cevre) if cevre > 0 else 0.0
+        if yuv >= DELIK_YUVARLAKLIK_ESIK:
+            adaylar.append((a, k))
+    if len(adaylar) != 1:
+        return []
+
+    delik_alan, delik_k = adaylar[0]
+    m = cv2.moments(delik_k)
+    if m["m00"] <= 0:
+        return []
+    cx, cy = m["m10"] / m["m00"], m["m01"] / m["m00"]
+    r_ic = math.sqrt(delik_alan / math.pi)
+    h, w = dolu.shape[:2]
+
+    # Delik merkezinden 36 yönde dış sınıra kadar mesafeleri ölç.
+    # Üst üste gelen civata/vida yalnızca dar bir açı aralığını uzatır; halkanın kendi dış
+    # yarıçapı açıların çoğunluğunda kararlı kalır (45. yüzdelik).
+    mesafeler: list[float] = []
+    max_r = int(math.hypot(w, h))
+    for i in range(36):
+        aci = i * (2.0 * math.pi / 36.0)
+        ca, sa = math.cos(aci), math.sin(aci)
+        son_dolu = r_ic
+        for r in range(int(r_ic) + 1, max_r):
+            px = int(round(cx + ca * r))
+            py = int(round(cy + sa * r))
+            if px < 0 or px >= w or py < 0 or py >= h or dolu[py, px] == 0:
+                break
+            son_dolu = float(r)
+        mesafeler.append(son_dolu)
+
+    r_dis = float(np.percentile(mesafeler, 45)) * 1.08
+    r_max = float(np.max(mesafeler))
+    # Halkanın ötesine taşan anlamlı bir uzantı yoksa (tekil somun/rondela) bölme yapma.
+    if r_dis <= r_ic * 1.35 or r_max < r_dis * 1.25:
+        return []
+
+    yy, xx = np.ogrid[:h, :w]
+    halka = (((xx - cx) ** 2 + (yy - cy) ** 2) <= (r_dis ** 2)) & (dolu > 0)
+    kalan = (dolu > 0) & (~halka)
+    if int(np.count_nonzero(kalan)) < max(30, int(MIN_ALAN_ORANI * kare_alani * 0.8)):
+        return []
+
+    isaret = np.zeros_like(dolu, dtype=np.int32)
+    isaret[halka] = 1
+    isaret[kalan] = 2
+    parcalar = _parcalari_cikar(isaret, x0, y0, x1, y1, kare_alani, hsv, maske)
+    for p in parcalar:
+        p.kaynak_durum = "ust_uste"
+    return parcalar if len(parcalar) >= 2 else []
+
+
 def _degenleri_ayir(
     kontur, kare_alani, hsv, maske,
     lab_duz: np.ndarray | None = None,
@@ -957,10 +1070,14 @@ def _degenleri_ayir(
 
     adaylar: list[list[Nesne]] = []
 
-    # 1) Delik-merkezli ayırma
+    # 1) Delik-merkezli ayırma (2+ delik) + tek-delikli halka-merkezli üst-üste ayırma
     p_delik = _deliklerden_ayir(dolu, maske[y0:y1, x0:x1], x0, y0, x1, y1, kare_alani, hsv, maske)
     if len(p_delik) >= 2:
         adaylar.append(p_delik)
+    else:
+        p_halka = _delik_halka_ayir(dolu, maske[y0:y1, x0:x1], x0, y0, x1, y1, kare_alani, hsv, maske)
+        if len(p_halka) >= 2:
+            adaylar.append(p_halka)
 
     # 2) Renk/parlaklık kümeleme (farklı tür temasları ve değen yabancı cisimler)
     if lab_duz is not None:
@@ -1006,10 +1123,18 @@ def _ozellik_cikar(kontur, alan, kare_alani, hsv, maske, delik) -> np.ndarray:
     # Renk: yalnızca nesnenin kendi pikselleri (delik ve zemin hariç).
     # Metal yüzeylerdeki speküler parlama pikselleri (yüksek V, düşük S) renk istatistiğini
     # bozmaması için yeterli normal piksel kaldığı sürece hariç tutulur.
-    nesne_maskesi = np.zeros(maske.shape, np.uint8)
-    cv2.drawContours(nesne_maskesi, [kontur], -1, 255, thickness=cv2.FILLED)
-    nesne_maskesi = cv2.bitwise_and(nesne_maskesi, maske)
-    px = hsv[nesne_maskesi > 0]
+    # Tüm kare yerine konturun ROI'si kullanılır: bellek tahsisi ~50× azalır.
+    mh, mw = maske.shape[:2]
+    bx, by, bw, bh = cv2.boundingRect(kontur)
+    x0, y0 = max(bx, 0), max(by, 0)
+    x1, y1 = min(bx + bw, mw), min(by + bh, mh)
+    if x1 > x0 and y1 > y0:
+        nesne_maskesi = np.zeros((y1 - y0, x1 - x0), np.uint8)
+        cv2.drawContours(nesne_maskesi, [kontur - np.array([x0, y0])], -1, 255, thickness=cv2.FILLED)
+        nesne_maskesi = cv2.bitwise_and(nesne_maskesi, maske[y0:y1, x0:x1])
+        px = hsv[y0:y1, x0:x1][nesne_maskesi > 0]
+    else:
+        px = np.empty((0, 3), dtype=hsv.dtype)
     if len(px) == 0:
         px = hsv.reshape(-1, 3)
 
@@ -1451,15 +1576,19 @@ class ProfilDeposu:
         self._istatistik_onbellek = sonuc
         return sonuc
 
-    def siniflandir(self, ozellik: np.ndarray) -> tuple[int | None, str | None, float]:
-        """En olası ürün ve güveni (çoklu-küme Gaussian + tek-eksen aykırılık cezası)."""
+    def siniflandir_ayrintili(self, ozellik: np.ndarray) -> tuple[int | None, str | None, float, float, float]:
+        """
+        En olası ürün, güveni, ikinci en olası ürünün güveni ve en küçük profil uzaklığı.
+        İkinci güven, iki ürün arasında kararsız kalınan (ör. üst üste/kısmi gizli) adayları
+        belirsiz olarak ayırmak için kullanılır.
+        """
         if not _vektor_gecerli_mi(ozellik):
             raise ValueError(f"Özellik vektörü {OZELLIK_SAYISI} adet sonlu sayıdan oluşmalıdır.")
         vektor = np.asarray(ozellik, dtype=np.float64)
         with self._kilit:
             adaylar = list(self._istatistik())
         if not adaylar:
-            return None, None, 0.0
+            return None, None, 0.0, 0.0, float("inf")
 
         uzakliklar = [
             min(_profil_uzakligi(vektor, ort, sapma) for ort, sapma in kumeler)
@@ -1468,29 +1597,139 @@ class ProfilDeposu:
 
         benzerlik = [math.exp(-0.5 * (d / KESKINLIK) ** 2) for d in uzakliklar]
         bilinmiyor = math.exp(-0.5 * ((BILINMIYOR_UZAKLIK / 2.0) / KESKINLIK) ** 2)
+        payda = sum(benzerlik) + bilinmiyor
 
-        en_iyi = int(np.argmax(benzerlik))
-        guven = benzerlik[en_iyi] / (sum(benzerlik) + bilinmiyor)
+        sirali = sorted(range(len(benzerlik)), key=lambda i: benzerlik[i], reverse=True)
+        en_iyi = sirali[0]
+        guven = benzerlik[en_iyi] / payda
+        ikinci = (benzerlik[sirali[1]] / payda) if len(sirali) >= 2 else 0.0
         urun_id, ad, _ = adaylar[en_iyi]
-        return urun_id, ad, float(guven)
+        return urun_id, ad, float(guven), float(ikinci), float(uzakliklar[en_iyi])
+
+    def siniflandir(self, ozellik: np.ndarray) -> tuple[int | None, str | None, float]:
+        """En olası ürün ve güveni (çoklu-küme Gaussian + tek-eksen aykırılık cezası)."""
+        urun_id, ad, guven, _, _ = self.siniflandir_ayrintili(ozellik)
+        return urun_id, ad, guven
 
 
 # ───────────────────────────── Tanıma ─────────────────────────────
+
+def kutu_iou(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
+    """İki (x, y, w, h) kutusu arasındaki kesişim/birleşim (IoU) oranı."""
+    x0, y0 = max(a[0], b[0]), max(a[1], b[1])
+    x1, y1 = min(a[0] + a[2], b[0] + b[2]), min(a[1] + a[3], b[1] + b[3])
+    if x1 <= x0 or y1 <= y0:
+        return 0.0
+    kes = float((x1 - x0) * (y1 - y0))
+    birlesim = float(a[2] * a[3] + b[2] * b[3]) - kes
+    return kes / birlesim if birlesim > 0 else 0.0
+
+
+def _tekrar_tespitleri_ele(tespitler: list[Tespit], iou_esik: float = TEKRAR_IOU_ESIK) -> list[Tespit]:
+    """Aynı fiziksel nesnenin birden fazla kez sayılmasını önlemek için yüksek örtüşmeli kutuları eler."""
+    if len(tespitler) <= 1:
+        return tespitler
+    sirali = sorted(
+        tespitler,
+        key=lambda t: (t.urun_id is not None, t.guven, t.alan),
+        reverse=True,
+    )
+    secilen: list[Tespit] = []
+    for aday in sirali:
+        if any(kutu_iou(aday.kutu, s.kutu) >= iou_esik for s in secilen):
+            continue
+        secilen.append(aday)
+    return secilen
+
+
+def _uyari_uret(durum: str) -> list[str]:
+    if durum == "ust_uste":
+        return [UYARI_TANINAMADI, UYARI_UST_USTE, UYARI_AYIRIN]
+    if durum == "temas":
+        return [UYARI_TANINAMADI, UYARI_TEMAS, UYARI_AYIRIN]
+    if durum in ("belirsiz", "bilinmiyor"):
+        return [UYARI_TANINAMADI, UYARI_AYIRIN]
+    return []
+
+
+def sahne_uyarilari(tespitler: list[Tespit]) -> list[str]:
+    """Karedeki tüm belirsiz / temas / üst-üste tespitlerden tekilleştirilmiş kullanıcı uyarıları üretir."""
+    sonuc: list[str] = []
+    for t in tespitler:
+        for u in t.uyarilar:
+            if u not in sonuc:
+                sonuc.append(u)
+    return sonuc
+
+
+def _birlesik_suphesi(n: Nesne, depo: ProfilDeposu, kare_alani: float) -> str:
+    """
+    Tanınamayan bir nesnenin basit bir yabancı cisim mi yoksa birbirine temas eden / üst üste
+    binmiş parçalar mı olduğunu geometrik ipuçlarıyla tahmin eder.
+    """
+    if n.kaynak_durum == "ust_uste":
+        return "ust_uste"
+    if n.kaynak_durum == "temas":
+        return "temas"
+    doluluk = float(n.ozellik[5])
+    yuvarlaklik = float(n.ozellik[4])
+    delik = float(n.ozellik[7])
+    boyut = float(n.ozellik[9])
+    # Tek delik var ama şekil uzamış/yuvarlaklığı bozulmuş -> büyük olasılıkla somun/rondela üst üste.
+    if delik >= 0.5 and yuvarlaklik < 0.68:
+        return "ust_uste"
+    # Öğretilmiş profillerin ortanca boyutundan belirgin biçimde büyük + içbükey -> birleşik/üst üste.
+    with depo._kilit:
+        ist = list(depo._istatistik())
+    if ist:
+        ort_boyutlar = [float(ort[9]) for _, _, kumeler in ist for ort, _ in kumeler]
+        if ort_boyutlar:
+            en_buyuk_profil = max(ort_boyutlar)
+            if boyut > en_buyuk_profil * 1.28 and doluluk < 0.90:
+                return "ust_uste"
+    if doluluk < 0.75 and n.alan / max(kare_alani, 1.0) > 0.002:
+        return "temas"
+    return "bilinmiyor"
+
 
 def tani(
     kare_bgr: np.ndarray,
     depo: ProfilDeposu,
     min_guven: float = 0.0,
     zemin_bgr: np.ndarray | None = None,
+    min_fark: float | None = None,
 ) -> list[Tespit]:
-    """Karedeki her nesne için en olası ürünü bulur."""
-    tespitler = []
+    """Karedeki her nesne için en olası ürünü bulur; belirsiz ve üst-üste adaylarda rastgele ürün üretmez."""
+    if kare_bgr is None or kare_bgr.size == 0 or kare_bgr.ndim != 3 or kare_bgr.shape[2] != 3:
+        return []
+    kare_alani = float(kare_bgr.shape[0] * kare_bgr.shape[1])
+    fark_esik = MIN_GUVEN_FARK if min_fark is None else float(min_fark)
+    tespitler: list[Tespit] = []
     for n in nesneleri_bul(kare_bgr, depo.siniflandir, min_guven if min_guven > 0 else 0.5, zemin_bgr=zemin_bgr):
-        urun_id, ad, guven = depo.siniflandir(n.ozellik)
-        if guven < min_guven:
+        urun_id, ad, guven, ikinci_guven, _ = depo.siniflandir_ayrintili(n.ozellik)
+        belirsiz_fark = (min_guven > 0 and guven >= min_guven and (guven - ikinci_guven) < fark_esik)
+        # Boyut/alan taşması kontrolü: eşleşen profilin beklenen alanından belirgin biçimde büyük
+        # (>1.56× alan) ve orta/düşük güvenli (<0.80) bir blob büyük olasılıkla üst üste binmiş
+        # iki parçadır (ör. deliğinden civata gövdesi geçen somun) — tek ürün olarak uydurulmaz.
+        alan_tasmasi = False
+        if min_guven > 0 and urun_id is not None and min_guven <= guven < 0.80:
+            with depo._kilit:
+                eslesen_kumeler = next((k for uid, _, k in depo._istatistik() if uid == urun_id), None)
+            if eslesen_kumeler:
+                en_buyuk_profil_boyut = max(float(ort[9]) for ort, _ in eslesen_kumeler)
+                if float(n.ozellik[9]) > en_buyuk_profil_boyut * 1.25:
+                    alan_tasmasi = True
+        if guven < min_guven or belirsiz_fark or alan_tasmasi:
             urun_id, ad = None, None
-        tespitler.append(Tespit(urun_id, ad, guven, n.kutu, n.alan))
-    return tespitler
+            durum = "ust_uste" if alan_tasmasi else _birlesik_suphesi(n, depo, kare_alani)
+            if durum == "bilinmiyor" and belirsiz_fark:
+                durum = "belirsiz"
+            uyarilar = _uyari_uret(durum)
+        else:
+            durum = "tanindi"
+            uyarilar = []
+        tespitler.append(Tespit(urun_id, ad, guven, n.kutu, n.alan, durum=durum, uyarilar=uyarilar))
+    return _tekrar_tespitleri_ele(tespitler)
 
 
 def baskin_urun(tespitler: list[Tespit], min_guven: float) -> dict | None:
@@ -1578,8 +1817,18 @@ def etiketle(kare_bgr: np.ndarray, tespitler: list[Tespit]) -> np.ndarray:
     for t in tespitler:
         x, y, w, h = t.kutu
         taninan = t.urun_id is not None
-        renk = (80, 200, 80) if taninan else (60, 60, 230)
+        if taninan:
+            renk = (80, 200, 80)
+            etiket = f"{t.urun_adi} %{t.guven * 100:.0f}"
+        elif t.durum in ("ust_uste", "temas"):
+            renk = (30, 165, 255)   # turuncu: üst üste / temas uyarısı
+            etiket = "ust uste!" if t.durum == "ust_uste" else "temas!"
+        elif t.durum == "belirsiz":
+            renk = (40, 200, 230)
+            etiket = "belirsiz"
+        else:
+            renk = (60, 60, 230)
+            etiket = "bilinmiyor"
         cv2.rectangle(cikti, (x, y), (x + w, y + h), renk, 2)
-        etiket = f"{t.urun_adi} %{t.guven * 100:.0f}" if taninan else "bilinmiyor"
         cv2.putText(cikti, etiket, (x, max(y - 6, 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, renk, 1, cv2.LINE_AA)
     return cikti
