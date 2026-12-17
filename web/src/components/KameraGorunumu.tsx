@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { TespitKatmani, useTarayiciKamera } from "@/components/TarayiciKamera";
 import { oturumOku } from "@/lib/api";
-import { vision, type FotografKaydi, type FotografSonucu, type SahneNesnesi, type TaniYaniti, type VisionSaglik } from "@/lib/vision";
+import { vision, type FotografKaydi, type FotografSonucu, type KameraCihazi, type SahneNesnesi, type TaniYaniti, type VisionSaglik } from "@/lib/vision";
 import { useToast } from "@/components/Toast";
 import { FotograftanOgret } from "@/components/FotograftanOgret";
 import { SayimAlaniKatmani, SayimAlaniPaneli, useSayimAlanlari } from "@/components/SayimAlanlari";
@@ -56,9 +56,44 @@ export function KameraGorunumu({ saglik, tani, yenile, dondurulmus, otomatikAc =
   const [kaydediliyor, setKaydediliyor] = useState(false);
   const [sonKayit, setSonKayit] = useState<FotografKaydi | null>(null);
   const [kayitlar, setKayitlar] = useState<FotografKaydi[]>([]);
+  const [kameralar, setKameralar] = useState<KameraCihazi[]>([]);
+  const [kameralarTaraniyor, setKameralarTaraniyor] = useState(false);
+  const [veriSayisi, setVeriSayisi] = useState<number>(0);
+  const [veriKaydediliyor, setVeriKaydediliyor] = useState(false);
 
-  const kayitlariYukle = () => { vision.fotografKayitlari(5).then((k) => setKayitlar(k ?? [])).catch(() => undefined); };
-  useEffect(() => { if (saglik) kayitlariYukle(); }, [!!saglik]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const kayitlariYukle = () => {
+    vision.fotografKayitlari(5).then((k) => setKayitlar(k ?? [])).catch(() => undefined);
+    vision.veriOzeti().then((v) => { if (v) setVeriSayisi(v.toplam); }).catch(() => undefined);
+  };
+
+  async function yoloVeriKaydet() {
+    setVeriKaydediliyor(true);
+    try {
+      const r = await vision.veriKaydet("train");
+      if (!r) { toast("Görüntü servisine ulaşılamadı.", "hata"); return; }
+      setVeriSayisi(r.ozet.toplam);
+      toast(`YOLO veri setine kaydedildi: ${r.dosya} (${r.taslakEtiketSayisi} taslak etiket)`, "basari");
+    } catch (h) {
+      toast(h instanceof Error ? h.message : "Veri kaydedilemedi.", "hata");
+    } finally {
+      setVeriKaydediliyor(false);
+    }
+  }
+  const kameralariTara = async () => {
+    setKameralarTaraniyor(true);
+    try {
+      const sonuc = await vision.kameralar();
+      if (sonuc) setKameralar(sonuc.kameralar);
+    } finally {
+      setKameralarTaraniyor(false);
+    }
+  };
+  useEffect(() => {
+    if (saglik) {
+      kayitlariYukle();
+      void kameralariTara();
+    }
+  }, [!!saglik]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   function kaydiBaslat() {
     if (!foto) return;
@@ -133,10 +168,14 @@ export function KameraGorunumu({ saglik, tani, yenile, dondurulmus, otomatikAc =
   async function kaynakSec(tip: string) {
     setDegistiriliyor(true);
     try {
-      const sonuc = await vision.kaynakSec(tip);
+      const secilenCihaz = kameralar.find((k) => k.tip === tip)?.hamAd ?? null;
+      const sonuc = await vision.kaynakSec(tip, secilenCihaz);
       if (!sonuc) { toast("Görüntü servisine ulaşılamadı.", "hata"); return; }
       if (tip === "tarayici") await kamera.baslat();   // izin penceresi burada açılır
       else kamera.durdur();
+      if (sonuc.kalibrasyonGecersiz) {
+        toast("Kamera değiştirildi: önceki zemin kalibrasyonu geçersiz, lütfen yeniden kalibre edin.", "bilgi");
+      }
       yenile();
     } catch (h) {
       toast(h instanceof Error ? h.message : "Kaynak değiştirilemedi.", "hata");
@@ -147,6 +186,25 @@ export function KameraGorunumu({ saglik, tani, yenile, dondurulmus, otomatikAc =
 
   // Sunucu "zemin dolu" dediyse (ör. sabit boş kaplar) kullanıcı bilerek yine de kalibre edebilir.
   const [zeminDolu, setZeminDolu] = useState(false);
+  const [yoloEsik, setYoloEsik] = useState<number>(0.65);
+
+  useEffect(() => {
+    const sunucuEsik = saglik?.hibrit?.guvenEsik;
+    if (typeof sunucuEsik === "number") setYoloEsik(sunucuEsik);
+  }, [saglik?.hibrit?.guvenEsik]);
+
+  async function yoloEsikKaydet(deger: number) {
+    setYoloEsik(deger);
+    try {
+      const r = await vision.yoloAyar(deger);
+      if (r) {
+        toast(`YOLO güven eşiği %${Math.round(r.guvenEsik * 100)} olarak güncellendi.`, "basari");
+        yenile();
+      }
+    } catch (h) {
+      toast(h instanceof Error ? h.message : "YOLO güven eşiği güncellenemedi.", "hata");
+    }
+  }
 
   /** Boş zemini referans alır (ışık ve zemin farkını daha iyi ayırır) ya da referansı kaldırır. */
   async function zeminKalibrasyonu(sil: boolean, zorla = false) {
@@ -170,9 +228,11 @@ export function KameraGorunumu({ saglik, tani, yenile, dondurulmus, otomatikAc =
     }
   }
 
+  const aktifKameraBilgi = kameralar.find((c) => c.tip === kaynak);
   const kaynakAdi = kaynak === "tarayici" ? "TARAYICI KAMERASI"
     : kaynak === "sim" ? "SANAL SAHNE"
-    : kaynak?.startsWith("kamera") ? "SUNUCU KAMERASI" : "—";
+    : aktifKameraBilgi ? aktifKameraBilgi.ad.toUpperCase()
+    : kaynak?.startsWith("kamera") ? `SUNUCU KAMERASI (${kaynak})` : "—";
 
   return (
     <section className="kart space-y-3" data-test="kamera-gorunumu">
@@ -185,19 +245,51 @@ export function KameraGorunumu({ saglik, tani, yenile, dondurulmus, otomatikAc =
       </div>
 
       {bagli && (
-        <div className="flex flex-wrap gap-2" data-test="kaynak-secici">
+        <div className="flex flex-wrap items-center gap-2" data-test="kaynak-secici">
           {KAYNAKLAR.map((k) => {
             const aktif = kaynak === k.tip || (k.tip === "kamera:0" && kaynak?.startsWith("kamera") === true);
+            const hedef = k.tip === "kamera:0"
+              ? (kameralar.find((c) => c.harici)?.tip ?? kameralar[0]?.tip ?? "kamera:0")
+              : k.tip;
             return (
               <button key={k.tip} title={k.ipucu} disabled={degistiriliyor}
                 data-test={`kaynak-${k.tip.replace(":", "-")}`}
-                onClick={() => kaynakSec(k.tip)}
+                onClick={() => kaynakSec(hedef)}
                 className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50 ${
                   aktif ? "border-marka-acik bg-marka/25 text-marka-metin" : "border-zemin-cizgi text-slate-300 hover:border-marka-acik/60"}`}>
                 {k.ad}
               </button>
             );
           })}
+          {kameralar.length > 0 && (
+            <div className="flex items-center gap-1.5" data-test="kamera-secim-alani">
+              <select
+                aria-label="Bağlı kamera seçimi"
+                data-test="kamera-secici"
+                disabled={degistiriliyor}
+                value={kaynak?.startsWith("kamera:") ? kaynak : ""}
+                onChange={(e) => { if (e.target.value) void kaynakSec(e.target.value); }}
+                className="girdi py-1 text-xs"
+              >
+                {!kaynak?.startsWith("kamera:") && <option value="">Kamera seçin…</option>}
+                {kameralar.map((c) => (
+                  <option key={c.tip} value={c.tip}>
+                    {c.ad} [{c.tip}]
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="dugme-ikincil dugme-kucuk"
+                disabled={kameralarTaraniyor || degistiriliyor}
+                onClick={() => void kameralariTara()}
+                title="Bağlı USB ve dahili kameraları yeniden tara"
+                data-test="kameralari-tara"
+              >
+                {kameralarTaraniyor ? "Taranıyor…" : "↻ Tara"}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -219,6 +311,48 @@ export function KameraGorunumu({ saglik, tani, yenile, dondurulmus, otomatikAc =
               : "Kaplar boşken bir kez kalibre edin: kabın kenarı ve gölgesi zemin sayılır, ürün sanılmaz."}
           </span>
         </div>
+      )}
+
+      {bagli && saglik?.hibrit?.yoloAktif && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-zemin-cizgi bg-neutral-950/60 px-3 py-2 text-xs">
+          <span className="font-semibold text-sky-300">YOLO11-seg Güven Eşiği:</span>
+          <input
+            type="range"
+            min={0.35}
+            max={0.95}
+            step={0.01}
+            value={yoloEsik}
+            onChange={(e) => setYoloEsik(Number(e.target.value))}
+            onMouseUp={(e) => void yoloEsikKaydet(Number((e.target as HTMLInputElement).value))}
+            onTouchEnd={(e) => void yoloEsikKaydet(Number((e.target as HTMLInputElement).value))}
+            className="w-36 accent-sky-400"
+          />
+          <span className="font-mono font-bold text-slate-100">%{Math.round(yoloEsik * 100)}</span>
+          <button
+            type="button"
+            className="dugme-ikincil dugme-kucuk"
+            onClick={() => void yoloEsikKaydet(yoloEsik)}
+          >
+            Uygula
+          </button>
+          <span className="text-slate-400">
+            (Yanlış tespitleri azaltmak için artırın; boş kapta 0 ürün için boş zemini kalibre edin.)
+          </span>
+        </div>
+      )}
+
+      {bagli && saglik?.kameraSorunu === "kopuk" && (
+        <p className="rounded-lg border border-durum-kirmizi/40 bg-durum-kirmizi/10 px-3 py-2 text-sm text-durum-kirmizi"
+          data-test="kamera-kopuk">
+          ⚠ USB kamera bağlantısı kesildi. Kabloyu kontrol edin; sistem yeniden bağlanmayı deniyor veya yukarıdan başka bir kamera seçebilirsiniz.
+        </p>
+      )}
+
+      {bagli && saglik?.kalibrasyonUyarisi && (
+        <p className="rounded-lg border border-durum-sari/40 bg-durum-sari/10 px-3 py-2 text-sm text-durum-sari"
+          data-test="kalibrasyon-gecersiz">
+          ⚠ {saglik.kalibrasyonUyarisi}
+        </p>
       )}
 
       {bagli && saglik?.zeminUyumsuz && (
@@ -258,8 +392,13 @@ export function KameraGorunumu({ saglik, tani, yenile, dondurulmus, otomatikAc =
         {/* Sanal sahne ve sunucu kamerası: servisin işaretlediği MJPEG akışı */}
         {bagli && !tarayici && (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={vision.onizlemeUrl} alt="Kamera önizlemesi" className="h-full w-full object-contain"
-            data-test="kamera-onizleme" />
+          <img
+            key={kaynak ?? "onizleme"}
+            src={`${vision.onizlemeUrl}?k=${encodeURIComponent(kaynak ?? "")}`}
+            alt="Kamera önizlemesi"
+            className="h-full w-full object-contain"
+            data-test="kamera-onizleme"
+          />
         )}
         {foto && (
           <div className="absolute inset-0 bg-neutral-800" data-test="fotograf-karesi">
@@ -296,6 +435,10 @@ export function KameraGorunumu({ saglik, tani, yenile, dondurulmus, otomatikAc =
               <button className="dugme-ikincil" disabled={cekiliyor || degistiriliyor} onClick={ogretmeyiAc}
                 title="Tanınmayan ya da yanlış tanınan ürünü fotoğraftan öğretin" data-test="fotograf-ogret">
                 🎓 Öğret
+              </button>
+              <button className="dugme-ikincil" disabled={veriKaydediliyor || degistiriliyor} onClick={yoloVeriKaydet}
+                title="Gerçek kamera görüntüsünü ve taslak poligon etiketini YOLO eğitim klasörüne kaydet" data-test="yolo-veri-kaydet">
+                {veriKaydediliyor ? "Kaydediliyor…" : `🗂 YOLO Veri (${veriSayisi})`}
               </button>
             </>
           ) : (

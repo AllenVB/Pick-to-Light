@@ -163,6 +163,24 @@ civata 10 g, somun 5 g → 20 g düşüş = 2 civata **ya da** 4 somun.
 > Sanal sahnede tanıma doğruluğu %100'dür (şekiller belirgin); gerçek kamerada ışık ve zemin etkiler, ürün
 > öğretilirken sahnenin gerçek koşullarda olması gerekir.
 
+### Gelişmiş Görüntü İşleme (YOLO11n-seg + FastSAM / SAM 2.1)
+
+Temas eden, üst üste duran ve farklı zeminlerdeki metal parçaların (civata, somun, vida, rondela) tespiti için OpenCV sistemine ek olarak **YOLO11n-seg instance segmentation** hibrit katmanı ve web tabanlı **YOLO Etiketleme Stüdyosu (`/yolo`)** eklendi:
+
+- **Taşınabilir eğitilmiş model:** `vision/yolo/modeller/best.onnx` (`pick_to_light-2` eğitim çıktısı, CPU üzerinde `onnxruntime` ile çalışır). Gerçek kamera ile açıldığında servis bu göreli model yolunu otomatik yükler; model bulunamazsa veya kapatılırsa OpenCV yedek modu çalışmaya devam eder.
+- **Modeli canlı yükleme / güven eşiği:** `/kamera` ve `/yolo` ekranlarından YOLO güven eşiği (`%35–%95`, varsayılan `%65`, `POST /yolo/ayar`) canlı ayarlanabilir ve model yolu (`yolo/modeller/best.onnx`, `POST /yolo/model`) yeniden başlatma gerekmeden değiştirilebilir.
+- **Yanlış pozitif (false positive) azaltma:** Boş zemin kalibrasyon görüntüsü (`zemin_bgr`) ile maske içi piksel farkı doğrulaması, maske boyut/geometri sınırları, düşük kenar enerjili gölge/düz zemin filtresi, Camo filigran köşesi elemesi ve çoklu kare tutarlılık doğrulaması (`vision/takip.py`).
+- **Veri toplama ve yapay zekâ destekli etiketleme (`/yolo`):**
+  - **FastSAM-s** ile tek tıkla otomatik poligon üretimi ve toplu otomatik etiketleme,
+  - **SAM 2.1 Tiny** ile eksik nesnelerde tek tıkla poligon maskesi oluşturma,
+  - Seçim modu, `#Numara ÜrünAdı` merkez rozetleri, fare vurgusu, `Delete` ile silme, `Ctrl+Z` ile geri alma,
+  - 0 poligonlu onaylanmış negatif (boş tabak/kap/gölge) fotoğrafların `vision/yolo/bolumle.py` ile sızıntısız `train/val/test` kümelerine dahil edilmesi,
+  - Kopuk, donuk veya geçersiz siyah kamera karelerinin veri setine kaydedilmesinin engellenmesi.
+- **Kamera yönetimi:** Windows DirectShow cihaz adlarıyla birebir eşleme (`Camo`, harici USB, dahili kamera), Camo/USB koptuğunda dahili ön kameraya düşmeden aynı cihaz adıyla otomatik yeniden bağlanma.
+- **İsteğe bağlı eğitim ve SAM kurulumu:** Çıkarım için `vision/requirements.txt` (`onnxruntime`) yeterlidir. Yeni model eğitmek veya FastSAM / SAM 2.1 otomatik etiketlemeyi çalıştırmak için ek olarak `pip install ultralytics torch` kurulmalıdır (`FastSAM-s.pt` ve `sam2.1_t.pt` ilk kullanımda otomatik indirilir).
+- **Mevcut doğrulama durumu (önemli not):** Canlı kamera testlerinde civata ve somunlar tanınabilmekle birlikte, mevcut sızıntısız bölünmüş **test kümesinde yalnızca 2 fotoğraf** bulunduğu için otomatik doğrulama betiğinde ölçülen **mAP@50 değeri `%0`** çıkmıştır. Güvenilir nicel metrikler (mAP@50, Precision, Recall) için farklı ışık/zemin/açılarda daha fazla onaylı pozitif ve 0-poligonlu negatif fotoğrafla veri setinin genişletilmesi gerekmektedir.
+
+
 ### Paketleme ve doğrulama
 
 Toplanan sipariş paketlenmeden önce içeriği **kamera + tartıyla** siparişle karşılaştırılır:

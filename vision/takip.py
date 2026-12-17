@@ -42,6 +42,7 @@ class _Iz:
     son_zaman: float
     gorulme: int = 1
     kayip: int = 0
+    poligon: list[list[int]] = field(default_factory=list)
     gecmis: deque = field(default_factory=lambda: deque(maxlen=5))
 
 
@@ -132,6 +133,8 @@ class NesneTakipci:
             iz.son_zaman = simdi
             iz.gorulme += 1
             iz.kayip = 0
+            if t.poligon:
+                iz.poligon = list(t.poligon)
             iz.gecmis.append((t.urun_id, t.urun_adi, t.guven, t.durum, tuple(t.uyarilar)))
 
         # Eşleşmeyen eski izler: kayıp artır, eşiği aşanları kaldır.
@@ -151,6 +154,7 @@ class NesneTakipci:
             iz = _Iz(
                 iz_id=self._siradaki_id, kutu=t.kutu, alan=t.alan,
                 son_zaman=simdi, gorulme=1, kayip=0,
+                poligon=list(t.poligon) if t.poligon else [],
                 gecmis=deque([(t.urun_id, t.urun_adi, t.guven, t.durum, tuple(t.uyarilar))], maxlen=self.pencere),
             )
             self._siradaki_id += 1
@@ -167,11 +171,14 @@ class NesneTakipci:
             # İz penceresinde sınıf oylaması + güven ortalaması.
             gecmis = list(iz.gecmis)
             oylar = Counter(g[0] for g in gecmis)
-            kazanan_id, _ = oylar.most_common(1)[0]
+            kazanan_id, kazanan_oy = oylar.most_common(1)[0]
             ilgili = [g for g in gecmis if g[0] == kazanan_id]
             ort_guven = sum(g[2] for g in ilgili) / len(ilgili)
             son = ilgili[-1]
-            if kazanan_id is None or ort_guven < min_guven:
+            # Çoklu kare tutarlılık: kazanan sınıf en az min_gorulme karede tutarlı görülmemişse onaylama
+            if kazanan_id is None or ort_guven < min_guven or kazanan_oy < self.min_gorulme:
+                if kazanan_id is not None and kazanan_oy < self.min_gorulme:
+                    continue
                 urun_id, urun_adi = None, None
                 durum = son[3] if son[3] != "tanindi" else "belirsiz"
                 uyarilar = list(son[4]) if son[4] else tanima._uyari_uret(durum)
@@ -182,5 +189,6 @@ class NesneTakipci:
             cikti.append(tanima.Tespit(
                 urun_id=urun_id, urun_adi=urun_adi, guven=float(ort_guven),
                 kutu=iz.kutu, alan=float(iz.alan), durum=durum, uyarilar=uyarilar,
+                poligon=list(iz.poligon),
             ))
         return tanima._tekrar_tespitleri_ele(cikti)
