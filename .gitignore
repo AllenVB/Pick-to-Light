@@ -27,7 +27,14 @@ web/.playwright/
 # Görüntü işleme servisi
 vision/.venv/
 vision/__pycache__/
+**/__pycache__/
 vision/.pytest_cache/
 vision/kayitlar/
 vision/kalibrasyon/
 vision/*_goruntuleri/
+vision/runs/
+vision/yolo/runs/
+vision/yolo/dataset_bolunmus/
+vision/yolo/modeller/*.pt
+vision/yolo11n-seg.pt
+web/tsconfig.tsbuildinfo
