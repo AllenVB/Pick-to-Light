@@ -14,6 +14,9 @@ const TARTI_YOKLAMA_MS = 2000;
  * Çift teyitli toplama: ürünler kaplardan alınınca tartı (ESP32) "x adet alındı" der, kamera da kapta aynı
  * adedin eksildiğini görür; ikisi birlikte doğrulayınca kalem onaylanır ve kalemler bitince sipariş biter.
  * Tartı bağlı değilse kamera tek başına onaylar (ekranda yazılır).
+ *
+ * `kalemler` ışığı yanan ve sırada bekleyen kalemlerdir: hepsi baştan izlenir. Sıradaki kalemin ürünü önceden
+ * alındıysa "tamam" işareti saklanır ve ışığı yandığı anda (önceki kalem onaylanınca) teyit gönderilir.
  */
 export function CiftTeyitliToplama({ kalemler, onTeyit }: { kalemler: Kalem[]; onTeyit: () => Promise<void> }) {
   const toast = useToast();
@@ -44,7 +47,8 @@ export function CiftTeyitliToplama({ kalemler, onTeyit }: { kalemler: Kalem[]; o
     if (tartiBagli === null) return;
     for (const u of urunler) {
       const tamam = kameraTamam[u.urunId] && (tartiTamam[u.urunId] || !tartiBagli);
-      const gidecek = u.ilgili.filter((k) => !gonderilen.current.has(k.kalemId));
+      // Yalnızca ışığı yanan kalem teyit edilebilir; sıradaki, ışığı yanınca bir sonraki çizimde gider.
+      const gidecek = u.ilgili.filter((k) => k.durum === "IsikYandi" && !gonderilen.current.has(k.kalemId));
       if (!tamam || !gidecek.length) continue;
       gidecek.forEach((k) => gonderilen.current.add(k.kalemId));
       void (async () => {

@@ -232,7 +232,9 @@ export default function SiparisDetaySayfasi() {
   const bitti = detay.durum === "Tamamlandi" || detay.durum === "Paketlendi" || detay.durum === "Iptal";
   const paketlenebilir = detay.durum === "Tamamlandi" || detay.durum === "KismiTamamlandi";
   const yuzde = Math.round((alinan / Math.max(toplam, 1)) * 100);
-  const yananlar = detay.kalemler.filter((k) => k.durum === "IsikYandi");
+  // Aynı cihazın bölmeleri sırayla yanar; kamera ve tartı sırada bekleyen kalemleri de baştan izler ki
+  // operatör ürünleri birlikte aldığında sıradaki kalem ışığı yanar yanmaz onaylanabilsin.
+  const toplananlar = detay.kalemler.filter((k) => k.durum === "IsikYandi" || k.durum === "Sirada");
 
   // Toplama hızı: yalnızca ölçülmüş kalemlerin ortalaması (ışığı hiç yanmayan sayılmaz).
   const olculenler = detay.kalemler
@@ -337,7 +339,7 @@ export default function SiparisDetaySayfasi() {
         </p>
       )}
 
-      {!bitti && yananlar.length > 0 && <CiftTeyitliToplama kalemler={yananlar} onTeyit={yenile} />}
+      {!bitti && toplananlar.length > 0 && <CiftTeyitliToplama kalemler={toplananlar} onTeyit={yenile} />}
 
       {hata && (
         <p className="rounded-lg border border-durum-kirmizi/40 bg-durum-kirmizi/10 px-4 py-3 text-sm text-durum-kirmizi">
