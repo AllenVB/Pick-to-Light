@@ -166,21 +166,21 @@ test.describe("Ekranlar", () => {
   });
 
   test("tartı sayfası gramı ürünün birim ağırlığına bölüp adedi bulur", async ({ page }) => {
-    // 50 g ÷ 5 g (somun) = 10 adet.
+    // 300 g ÷ 30 g (somun, tartı kartının birim ağırlığı) = 10 adet.
     await girisYap(page);
     await page.goto("/tarti");
     await expect(page.getByRole("heading", { name: /Tartı & Sayım/ })).toBeVisible();
 
-    await page.getByTestId("tarti-urun-sec").selectOption({ label: "Somun M6 (5 g)" });
-    await page.getByTestId("tarti-elle").fill("50");
+    await page.getByTestId("tarti-urun-sec").selectOption({ label: "Somun M6 (30 g)" });
+    await page.getByTestId("tarti-elle").fill("300");
 
-    await expect(page.getByTestId("tarti-net")).toContainText("50");
+    await expect(page.getByTestId("tarti-net")).toContainText("300");
     await expect(page.getByTestId("tarti-adet")).toHaveText("10");
     await expect(page.getByTestId("tarti-azalt")).toContainText("−10");
 
-    // Tam sayıda parçaya denk gelmeyen gram (52,5 g ÷ 5 g = 10,5) şüpheli ölçüm uyarısı verir.
+    // Tam sayıda parçaya denk gelmeyen gram (315 g ÷ 30 g = 10,5) şüpheli ölçüm uyarısı verir.
     await expect(page.getByTestId("tarti-uyari-tam")).toHaveCount(0);
-    await page.getByTestId("tarti-elle").fill("52.5");
+    await page.getByTestId("tarti-elle").fill("315");
     await expect(page.getByTestId("tarti-uyari-tam")).toBeVisible();
   });
 

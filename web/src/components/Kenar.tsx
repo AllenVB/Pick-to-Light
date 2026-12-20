@@ -3,8 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { api, cikisYap, oturumOku } from "@/lib/api";
-import { useCanliOlaylar } from "@/hooks/useCanliOlaylar";
+import { cikisYap, oturumOku } from "@/lib/api";
 import { TemaDugmesi } from "@/components/Tema";
 import { BOLUMLER, bolumBul } from "@/lib/menu";
 import type { PersonelRolu } from "@/types";
@@ -19,19 +18,12 @@ export function Kenar() {
   const router = useRouter();
   const [adSoyad, setAdSoyad] = useState<string | null>(null);
   const [rol, setRol] = useState<PersonelRolu | null>(null);
-  const [okunmamis, setOkunmamis] = useState(0);
-
-  const alarmlariSay = () =>
-    api.alarmlar(false).then((a) => setOkunmamis(a.length)).catch(() => setOkunmamis(0));
 
   useEffect(() => {
     const o = oturumOku();
     setAdSoyad(o?.adSoyad ?? null);
     setRol(o?.rol ?? null);
-    if (o) alarmlariSay();
   }, [yol]);
-
-  useCanliOlaylar({ AlarmOlustu: () => alarmlariSay() });
 
   // Giriş ve operatör (kiosk) ekranında kenar çubuğu gösterilmez.
   if (yol === "/giris" || yol === "/operator") return null;
@@ -83,13 +75,6 @@ export function Kenar() {
                   </span>
                 </span>
               </span>
-              {/* text-white açıkça verilir: devralınan gri, kırmızı dolgu üstünde okunmuyordu. */}
-              {b.id === "pano" && okunmamis > 0 && (
-                <span className="rounded-full bg-dolgu-kirmizi px-2 py-0.5 text-[10px] font-bold text-white"
-                  data-test="alarm-sayaci">
-                  {okunmamis}
-                </span>
-              )}
             </Link>
           );
         })}

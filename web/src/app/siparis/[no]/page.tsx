@@ -7,7 +7,7 @@ import { ApiHata, api } from "@/lib/api";
 import { useCanliOlaylar } from "@/hooks/useCanliOlaylar";
 import { useKorumaliSayfa } from "@/hooks/useKorumaliSayfa";
 import { useToast } from "@/components/Toast";
-import { KameraIleToplama } from "@/components/KameraIleToplama";
+import { CiftTeyitliToplama } from "@/components/CiftTeyitliToplama";
 import { GeriSayim } from "@/components/GeriSayim";
 import { KalemRozeti, OncelikRozeti, RenkRozeti, SiparisRozeti } from "@/components/Rozet";
 import { IskeletKart } from "@/components/Durumlar";
@@ -337,7 +337,7 @@ export default function SiparisDetaySayfasi() {
         </p>
       )}
 
-      {!bitti && yananlar.length > 0 && <KameraIleToplama kalemler={yananlar} onTeyit={yenile} />}
+      {!bitti && yananlar.length > 0 && <CiftTeyitliToplama kalemler={yananlar} onTeyit={yenile} />}
 
       {hata && (
         <p className="rounded-lg border border-durum-kirmizi/40 bg-durum-kirmizi/10 px-4 py-3 text-sm text-durum-kirmizi">

@@ -14,7 +14,14 @@ const YOKLAMA_MS = 1000;
  * Siparişin ışığı yanan kalemleri için kamerayla toplama: "2 adet Somun alınız" der, kutuda o kadar
  * eksildiğini görünce kalemi teyit eder. Kamera kullanılamazsa kalem kartındaki manuel teyit durur.
  */
-export function KameraIleToplama({ kalemler, onTeyit }: { kalemler: Kalem[]; onTeyit: () => Promise<void> }) {
+export function KameraIleToplama({ kalemler, onTeyit, bildir }: {
+  kalemler: Kalem[];
+  onTeyit: () => Promise<void>;
+  /** Verilirse kalem burada onaylanmaz: kamera adedi doğruladığında yalnızca bildirilir (çift teyit). */
+  bildir?: (urunId: number) => void;
+}) {
+  const bildirRef = useRef(bildir);
+  bildirRef.current = bildir;
   const toast = useToast();
   const [saglik, setSaglik] = useState<VisionSaglik | null | undefined>(undefined);
   const [tani, setTani] = useState<TaniYaniti | null>(null);
@@ -53,6 +60,10 @@ export function KameraIleToplama({ kalemler, onTeyit }: { kalemler: Kalem[]; onT
       setSonuc(yeni);
       setAdlar((o) => ({ ...o, ...Object.fromEntries(sahne.urunler.map((u) => [u.urunId, u.urunAdi])) }));
 
+      if (bildirRef.current) {
+        for (const urunId of yeni.onaylanacak) bildirRef.current(urunId);
+        return;
+      }
       for (const urunId of yeni.onaylanacak) {
         const ilgili = bekleyen.filter((k) => k.urunId === urunId);
         ilgili.forEach((k) => gonderilen.current.add(k.kalemId));

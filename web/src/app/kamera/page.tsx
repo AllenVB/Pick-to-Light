@@ -1,5 +1,6 @@
 "use client";
 
+import { SiparisFormu } from "@/components/SiparisFormu";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
@@ -183,6 +184,8 @@ export default function KameraSayfasi() {
           </div>
         </section>
       </div>
+
+      <SiparisFormu kompakt />
 
       <OgretmeKarti urunler={urunler} profiller={profiller} tani={tani} bagli={bagli}
         netlikDusuk={saglik?.netlikDusuk} yenile={profilleriYenile} />

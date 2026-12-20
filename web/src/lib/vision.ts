@@ -132,6 +132,37 @@ export interface DonanimDurumu {
   gecerli: boolean;
   sonVeriSn: number | null;
   mesaj: string | null;
+  /** "json": v3 kartı (durum + işlem satırları); "metin": eski kart. */
+  protokol?: "json" | "metin" | null;
+  kart?: TartiKarti | null;
+  /** Kartın belleğine kaydettiği son işlemler (en yenisi sonda). */
+  islemler?: TartiIslemi[];
+  sonIslemNo?: number;
+}
+
+export interface TartiStokKalemi { id: string; ad: string; adet: number | null; birimG: number | null }
+
+export interface TartiKarti {
+  /** ready | armed | pending | unstable | blocked | sensor_fault … */
+  durum: string;
+  secili: string | null;
+  kararli: boolean;
+  fark: number | null;
+  /** Kart ekranında onay bekleyen değişim: 2 civata alınınca -2. */
+  bekleyenAdet: number | null;
+  mod: string | null;
+  seq: number | null;
+  stok: TartiStokKalemi[];
+  taze: boolean;
+}
+
+export interface TartiIslemi {
+  no: number;
+  malzeme: string;
+  ad: string;
+  adet: number;
+  eskiAdet: number | null;
+  yeniAdet: number | null;
 }
 
 export type DogrulamaDurumu = "dogru" | "yanlis" | "taninmadi" | "bekliyor" | "belirsiz" | "ogretilmemis";
