@@ -59,7 +59,12 @@ def _depo_sinif_coz(depo: tanima.ProfilDeposu | None, varsayilan: dict[int, tupl
         return harita
     profiller = depo.liste()
     for cid, anahtar in SINIF_ANAHTARLARI.items():
-        eslesenler = [p for p in profiller if anahtar in str(p.get("ad", "")).lower()]
+        # Aynı adlı birden çok profil olabilir (ör. eski "Civata M6" kimliği 1 ve güncel 6): en çok örnekle
+        # öğretilmiş olan güncel üründür; ilk sıradakini almak eski/silinmiş kimliğe bağlıyordu.
+        eslesenler = sorted(
+            (p for p in profiller if anahtar in str(p.get("ad", "")).lower()),
+            key=lambda p: int(p.get("ornekSayisi", 0) or 0), reverse=True,
+        )
         if eslesenler:
             secilen = eslesenler[0]
             harita[cid] = (int(secilen["urunId"]), str(secilen["ad"]))
@@ -170,6 +175,70 @@ def _onnx_maske_coz(
 
 
 VARSAYILAN_YOLO_GUVEN = float(os.environ.get("VISION_YOLO_GUVEN", "0.65"))
+
+# Model gerçek kamerada somunlara çoğu zaman genel eşiğin altında güven verir (%30–63). Somunun ortasında
+# delik vardır: kutusu kareye yakın ve ortası halkasından belirgin farklıysa düşük güvenli somun da kabul
+# edilir. Ölçüm (gerçek kareler): somun deliği kontrastı siyah zeminde 149–170, beyaz kapta 25–41;
+# iki somunu tek kutuya alan sahte tespitte 1, Camo yer tutucusunda 0.
+SOMUN_ALT_GUVEN = float(os.environ.get("VISION_YOLO_SOMUN_ALT_GUVEN", "0.25"))
+SOMUN_DELIK_KONTRASTI = 20.0
+SOMUN_AZAMI_EN_BOY = 1.35
+
+
+def _somun_deligi_var(kare_bgr: np.ndarray, kutu: tuple[int, int, int, int]) -> bool:
+    """Kutu kareye yakın ve merkezi (delik) çevresindeki halkadan belirgin farklı mı."""
+    x, y, w, h = kutu
+    if min(w, h) < 12 or max(w, h) / max(min(w, h), 1) > SOMUN_AZAMI_EN_BOY:
+        return False
+    yuk, gen = kare_bgr.shape[:2]
+    x0, y0, x1, y1 = max(0, x), max(0, y), min(gen, x + w), min(yuk, y + h)
+    if x1 - x0 < 12 or y1 - y0 < 12:
+        return False
+    gri = cv2.cvtColor(cv2.GaussianBlur(kare_bgr[y0:y1, x0:x1], (3, 3), 0), cv2.COLOR_BGR2GRAY)
+    cx, cy, r = x + w / 2.0 - x0, y + h / 2.0 - y0, min(w, h) / 2.0
+    yy, xx = np.ogrid[:gri.shape[0], :gri.shape[1]]
+    uzaklik = np.hypot(xx - cx, yy - cy)
+    ic = gri[uzaklik <= 0.40 * r]
+    halka = gri[(uzaklik >= 0.62 * r) & (uzaklik <= 0.92 * r)]
+    if ic.size == 0 or halka.size == 0:
+        return False
+    return abs(float(np.median(halka)) - float(np.median(ic))) >= SOMUN_DELIK_KONTRASTI
+
+
+# Civatalar da yan yana/çapraz durunca %44–64 güven alıyor. Civata uzun bir cisimdir: kutusu en az 1,8 kat
+# uzunsa düşük güvenli civata da kabul edilir. Ölçüm: gerçek civatalar 2,0–4,2; kaptaki somun/gölge 1,2–1,6.
+CIVATA_ALT_GUVEN = float(os.environ.get("VISION_YOLO_CIVATA_ALT_GUVEN", "0.40"))
+CIVATA_ASGARI_EN_BOY = 1.8
+
+
+def _civata_uzun_mu(kutu: tuple[int, int, int, int]) -> bool:
+    _, _, w, h = kutu
+    return min(w, h) >= 8 and max(w, h) / max(min(w, h), 1) >= CIVATA_ASGARI_EN_BOY
+
+
+def _dusuk_guvenli_kabul(t: tanima.Tespit, kare_bgr: np.ndarray) -> bool:
+    ad = (t.urun_adi or "").lower()
+    if "somun" in ad:
+        return t.guven >= SOMUN_ALT_GUVEN and _somun_deligi_var(kare_bgr, t.kutu)
+    if "civata" in ad:
+        return t.guven >= CIVATA_ALT_GUVEN and _civata_uzun_mu(t.kutu)
+    return False
+
+
+def _guvene_gore_suz(tespitler: list[tanima.Tespit], kare_bgr: np.ndarray, esik: float) -> list[tanima.Tespit]:
+    """
+    Eşiği geçenler kalır. Eşiğin altındaki somun deliği, civata uzun şekli doğrulanırsa ve eşiği geçmiş
+    başka bir tespitin kutusunun içinde kalmıyorsa kalır (ör. kancalı vidanın halkası "somun" sayılmasın).
+    """
+    kesin = [t for t in tespitler if t.guven >= esik]
+    ek = [
+        t for t in tespitler
+        if t.guven < esik
+        and not any(tanima._kutu_ortusmesi(t.kutu, k.kutu) > 0.6 for k in kesin)
+        and _dusuk_guvenli_kabul(t, kare_bgr)
+    ]
+    kalanlar = {id(t) for t in kesin} | {id(t) for t in ek}
+    return [t for t in tespitler if id(t) in kalanlar]
 
 
 def _maske_olustur(t: tanima.Tespit, yuk: int, gen: int) -> np.ndarray:
@@ -510,12 +579,14 @@ class HibritTanima:
 
         siniflar = _depo_sinif_coz(depo, self.sinif_haritasi)
         etkin_esik = max(float(min_guven), float(self.guven_esik))
+        aday_esik = min(etkin_esik, SOMUN_ALT_GUVEN, CIVATA_ALT_GUVEN)
         try:
             yolo_ham = (
-                self._yolo_ultralytics_tani(kare_bgr, etkin_esik, siniflar)
+                self._yolo_ultralytics_tani(kare_bgr, aday_esik, siniflar)
                 if self._arka_uc == "ultralytics"
-                else self._yolo_onnx_tani(kare_bgr, etkin_esik, siniflar)
+                else self._yolo_onnx_tani(kare_bgr, aday_esik, siniflar)
             )
+            yolo_ham = _guvene_gore_suz(yolo_ham, kare_bgr, etkin_esik)
             yolo_t = _yolo_tespit_dogrula(yolo_ham, kare_bgr, zemin_bgr=zemin_bgr)
             if self.hibrit_mod == "yolo_oncelikli":
                 return yolo_t

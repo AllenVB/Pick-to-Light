@@ -867,3 +867,59 @@ def test_bolumle_sifir_poligonlu_onayli_negatifleri_dahil_eder(tmp_path):
     for p in train_neg:
         lbl = cikti / "labels" / "train" / f"{p.stem}.txt"
         assert lbl.is_file() and lbl.read_text(encoding="utf-8").strip() == ""
+
+
+# ── Düşük güvenli somun kabulü (delik doğrulaması) ─────────────────────────────
+
+def _somun_karesi(delikli: bool) -> np.ndarray:
+    """Siyah zeminde (40,40)-(100,100) arasında gri altıgen gövde; istenirse ortada siyah delik."""
+    kare = np.zeros((200, 200, 3), dtype=np.uint8)
+    cv2.circle(kare, (70, 70), 30, (190, 190, 190), -1)
+    if delikli:
+        cv2.circle(kare, (70, 70), 10, (15, 15, 15), -1)
+    return kare
+
+
+def test_dusuk_guvenli_somun_deligi_varsa_kabul_edilir():
+    kare = _somun_karesi(delikli=True)
+    t = [tanima.Tespit(7, "Somun M6", 0.35, (40, 40, 60, 60), 2800.0, durum="tanindi")]
+
+    kalan = yolo_hibrit._guvene_gore_suz(t, kare, esik=0.65)
+
+    assert len(kalan) == 1
+
+
+def test_dusuk_guvenli_somun_deliksizse_ve_dusuk_guvenli_civata_elenir():
+    kare = _somun_karesi(delikli=False)
+    t = [
+        tanima.Tespit(7, "Somun M6", 0.35, (40, 40, 60, 60), 2800.0, durum="tanindi"),
+        tanima.Tespit(6, "Civata M6", 0.30, (120, 20, 30, 150), 3000.0, durum="tanindi"),   # civata alt sınırının altında
+        tanima.Tespit(6, "Civata M6", 0.50, (120, 20, 40, 50), 1500.0, durum="tanindi"),    # kısa: civata şekli değil
+    ]
+
+    assert yolo_hibrit._guvene_gore_suz(t, kare, esik=0.65) == []
+
+
+def test_dusuk_guvenli_uzun_civata_kabul_edilir():
+    kare = _somun_karesi(delikli=False)
+    civata = tanima.Tespit(6, "Civata M6", 0.44, (120, 20, 40, 150), 3000.0, durum="tanindi")
+
+    assert yolo_hibrit._guvene_gore_suz([civata], kare, esik=0.65) == [civata]
+
+
+def test_dusuk_guvenli_somun_uzun_kutuda_ya_da_baska_tespitin_icindeyse_elenir():
+    kare = _somun_karesi(delikli=True)
+    uzun = tanima.Tespit(7, "Somun M6", 0.32, (40, 40, 127, 60), 5000.0, durum="tanindi")   # iki somunu tek kutuya alan
+    kanca = tanima.Tespit(6, "Civata M6", 0.72, (20, 20, 120, 100), 3500.0, durum="tanindi")
+    halka = tanima.Tespit(7, "Somun M6", 0.39, (40, 40, 60, 60), 2800.0, durum="tanindi")   # kancalı vidanın halkası
+
+    kalan = yolo_hibrit._guvene_gore_suz([uzun, kanca, halka], kare, esik=0.65)
+
+    assert kalan == [kanca]
+
+
+def test_esigi_gecen_tespitler_delik_kontrolu_olmadan_kalir():
+    kare = _somun_karesi(delikli=False)
+    t = [tanima.Tespit(7, "Somun M6", 0.90, (40, 40, 60, 60), 2800.0, durum="tanindi")]
+
+    assert yolo_hibrit._guvene_gore_suz(t, kare, esik=0.65) == t

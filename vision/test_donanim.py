@@ -1,5 +1,6 @@
 """USB tartı köprüsü testleri: satır ayrıştırma, geçerlilik durumu ve HTTP uçları (kart gerekmez)."""
 import importlib
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -103,3 +104,81 @@ def test_api_simulasyon_acikken_durum_guncellenir(api, monkeypatch):
 def test_api_olmayan_port_ve_baglantisiz_dara_reddedilir(api):
     assert api.post("/donanim/baglan", json={"port": "COM999"}).status_code == 404
     assert api.post("/donanim/dara").status_code == 409
+
+
+# ───────────── v3 kartı (JSON satırları) ─────────────
+
+def _durum(**alanlar) -> str:
+    satir = {
+        "schema": 1, "type": "status", "seq": 7, "state": "ready", "selected": "civata", "stable": True,
+        "weight_g": 397.0, "delta_g": 0.0, "pending_units": None, "control_mode": "manual",
+        "stock": [
+            {"id": "somun", "name": "M6 Somun", "bin": 1, "unit_g": 30.0, "count": 6, "capacity": 20},
+            {"id": "civata", "name": "M8 Civata", "bin": 2, "unit_g": 41.0, "count": 5, "capacity": 20},
+            {"id": "pil", "name": "Ince Pil", "bin": 1, "unit_g": 11.0, "count": 4, "capacity": 20},
+            {"id": "jvida", "name": "J Kancali Vida", "bin": 2, "unit_g": 10.0, "count": 3, "capacity": 20},
+        ],
+        "message": "Hazir; uzun basarak malzemeyi secin",
+    }
+    satir.update(alanlar)
+    return json.dumps(satir) + "\n"
+
+
+ISLEM = json.dumps({"schema": 1, "type": "transaction", "seq": 9, "material_id": "civata", "units": -2,
+                    "before_g": 397.0, "after_g": 315.0, "delta_g": -82.0, "old_count": 5, "new_count": 3})
+
+
+def test_json_durum_satiri_kart_bilgisine_cevrilir():
+    d = donanim.TartiDurumu(Saat())
+    d.isle(_durum(state="pending", pending_units=-2, delta_g=-82.0))
+    o = d.ozet()
+    assert o["protokol"] == "json" and o["gecerli"] is True
+    assert (o["somun"], o["civata"], o["gram"]) == (6, 5, 397.0)
+    k = o["kart"]
+    assert (k["durum"], k["secili"], k["bekleyenAdet"], k["kararli"], k["taze"]) == ("pending", "civata", -2, True, True)
+    assert [u["ad"] for u in k["stok"]] == ["M6 Somun", "M8 Civata", "Ince Pil", "J Kancali Vida"]
+
+
+@pytest.mark.parametrize("alanlar", [{"stable": False}, {"state": "blocked"}, {"state": "sensor_fault"}])
+def test_json_kararsiz_ya_da_kilitli_olcum_gecersizdir(alanlar):
+    d = donanim.TartiDurumu(Saat())
+    d.isle(_durum(**alanlar))
+    assert d.ozet()["gecerli"] is False
+
+
+def test_json_islem_satiri_numaralanir_ve_kart_yeniden_baslasa_da_numara_artar():
+    saat = Saat()
+    d = donanim.TartiDurumu(saat)
+    d.isle(_durum())
+    d.isle(ISLEM)
+    d.sifirla()                      # yeniden bağlanma
+    d.isle(_durum())
+    d.isle(ISLEM)
+    o = d.ozet()
+    assert o["sonIslemNo"] == 2
+    assert [(i["no"], i["malzeme"], i["ad"], i["adet"], i["yeniAdet"]) for i in o["islemler"]] == [
+        (2, "civata", "M8 Civata", -2, 3)]
+
+
+def test_json_eski_veri_bayatlar():
+    saat = Saat()
+    d = donanim.TartiDurumu(saat)
+    d.isle(_durum())
+    saat.t += donanim.BAYAT_SN + 1
+    o = d.ozet()
+    assert o["gecerli"] is False and o["kart"]["taze"] is False
+
+
+@pytest.mark.parametrize("satir", ['{"schema":1,"type":"status"', '{"schema":2,"type":"status"}', "{\"a\":1}"])
+def test_bozuk_ya_da_bilinmeyen_json_durumu_bozmaz(satir):
+    d = donanim.TartiDurumu(Saat())
+    d.isle(_durum())
+    d.isle(satir)
+    assert d.ozet()["kart"]["secili"] == "civata"
+
+
+def test_api_json_kartta_dara_gonderilmez(api, monkeypatch):
+    monkeypatch.setenv("VISION_DONANIM_SIM", "1")
+    api.post("/donanim/satir", json={"satirlar": [_durum()]})
+    r = api.post("/donanim/dara")
+    assert r.status_code == 409 and "T EMPTY" in r.json()["detail"]
