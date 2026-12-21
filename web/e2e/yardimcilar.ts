@@ -62,7 +62,7 @@ export async function girisYapArayuzden(page: Page, kullanici: string, parola: s
   }).toPass({ timeout: 30_000 });
 
   await page.click('button:has-text("Giriş yap")');
-  await page.waitForURL("**/", { timeout: 30_000 });
+  await page.waitForURL("**/siparisler", { timeout: 30_000 });
 }
 
 /** Testlerin envanteri bilinen bir duruma getirmesi için doğrudan API kullanılır. */

@@ -29,23 +29,23 @@ test.describe("Ekranlar", () => {
   });
 
   const ADMIN_YOLLARI = ["/personeller", "/raporlar", "/urunler", "/kutular", "/hareketler", "/cihaz-olaylari", "/siparis/ice-aktar", "/kamera", "/tarti", "/donanim"];
-  const BOLUM_GIRISLERI = ["/siparisler", "/", "/stok", "/paketleme", "/ogretim"];
+  const BOLUM_GIRISLERI = ["/siparisler", "/ogretim"];
+  /** Sade menüde yöneticinin sekmelerden ulaştığı yönetim sayfaları (diğerleri yalnızca adresle açılır). */
+  const MENUDEKI_ADMIN_YOLLARI = ["/kamera", "/donanim"];
 
-  test("yan menü beş ana bölümden oluşur", async ({ page }) => {
+  test("yan menü iki ana bölümden oluşur", async ({ page }) => {
     await girisYap(page, "operator", "operator123");
-    await page.goto("/");
+    await page.goto("/siparisler");
 
     const bolumler = page.getByTestId("ana-bolum");
-    await expect(bolumler).toHaveCount(5);
-    await expect(bolumler).toHaveText([
-      /Sipariş Kontrol Paneli/, /Canlı Pano/, /Stok Durumu/, /Paketleme İşlemleri/, /Ürün Öğretimi/,
-    ]);
+    await expect(bolumler).toHaveCount(2);
+    await expect(bolumler).toHaveText([/Siparişler/, /Kamera & Stok/]);
     // İçinde bulunulan bölüm işaretlenir ve başlığı sayfa üstünde görünür.
-    await expect(page.locator('[data-test="ana-bolum"][data-aktif="true"]')).toContainText("Canlı Pano");
-    await expect(page.getByTestId("bolum-basligi")).toHaveText("Canlı Pano");
+    await expect(page.locator('[data-test="ana-bolum"][data-aktif="true"]')).toContainText("Siparişler");
+    await expect(page.getByTestId("bolum-basligi")).toHaveText("Siparişler");
 
-    await page.goto("/siparis/yeni");
-    await expect(page.locator('[data-test="ana-bolum"][data-aktif="true"]')).toContainText("Sipariş Kontrol Paneli");
+    await page.goto("/ogretim");
+    await expect(page.locator('[data-test="ana-bolum"][data-aktif="true"]')).toContainText("Kamera & Stok");
   });
 
   test("operatör rolü yönetim sayfalarını menüde ve sekmelerde göremez", async ({ page }) => {
@@ -64,7 +64,7 @@ test.describe("Ekranlar", () => {
 
     // Operatör kendi işine ait sayfaları sekmelerde görür.
     await page.goto("/siparisler");
-    await expect(page.getByTestId("alt-menu")).toContainText("Operatör Ekranı");
+    await expect(page.getByTestId("alt-menu")).toContainText("Siparişler");
     await expect(page.getByTestId("alt-menu")).toContainText("Yeni Sipariş");
 
     // Adresi elle yazsa da yönetim sayfası açılmaz, panoya döner.
@@ -90,7 +90,7 @@ test.describe("Ekranlar", () => {
         bulunan.add(href);
       }
     }
-    for (const yol of ADMIN_YOLLARI) expect(bulunan, `${yol} sekmelerde yok`).toContain(yol);
+    for (const yol of MENUDEKI_ADMIN_YOLLARI) expect(bulunan, `${yol} sekmelerde yok`).toContain(yol);
   });
 
   test("kamera ve tanıma sayfası görüntü servisi açıkken önizleme, kapalıyken uyarı gösterir", async ({ page }) => {
@@ -187,7 +187,7 @@ test.describe("Ekranlar", () => {
   test("giriş ekranından oturum açılabilir", async ({ page }) => {
     await girisYapArayuzden(page, "operator", "operator123");
 
-    await expect(page.getByTestId("pano-kpi").first()).toBeVisible();
+    await expect(page).toHaveURL(/\/siparisler$/);
     await expect(page.locator("aside")).toContainText("Depo Operatörü");
   });
 

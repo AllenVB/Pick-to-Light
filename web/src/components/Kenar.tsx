@@ -5,7 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { cikisYap, oturumOku } from "@/lib/api";
 import { TemaDugmesi } from "@/components/Tema";
-import { BOLUMLER, bolumBul } from "@/lib/menu";
+import { BOLUMLER, bolumBul, gorunenSayfalar } from "@/lib/menu";
 import type { PersonelRolu } from "@/types";
 
 /**
@@ -60,7 +60,7 @@ export function Kenar() {
         {BOLUMLER.map((b) => {
           const aktif = b.id === aktifBolum;
           return (
-            <Link key={b.id} href={b.giris} data-test="ana-bolum" data-bolum={b.id} data-aktif={aktif}
+            <Link key={b.id} href={gorunenSayfalar(b, rol).some((p) => p.yol === b.giris) ? b.giris : (gorunenSayfalar(b, rol)[0]?.yol ?? b.giris)} data-test="ana-bolum" data-bolum={b.id} data-aktif={aktif}
               aria-current={aktif ? "page" : undefined}
               className={`flex shrink-0 items-start justify-between gap-3 rounded-lg border px-3 py-3 transition ${
                 aktif

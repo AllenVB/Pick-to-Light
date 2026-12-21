@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { benzersizNo, bolmeBul, girisYap, kutulariCevrimiciBekle, stokAyarla, tokenAl, urunSec } from "./yardimcilar";
+import { API, benzersizNo, bolmeBul, girisYap, kutulariCevrimiciBekle, stokAyarla, tokenAl, urunSec } from "./yardimcilar";
 
 test.describe("Toplama akışı", () => {
   let token: string;
@@ -18,7 +18,7 @@ test.describe("Toplama akışı", () => {
     await page.fill("input.girdi >> nth=0", no);
     await urunSec(page, "CIV-M6");
     await page.fill('input[type="number"] >> nth=0', "3");
-    await page.click('button:has-text("Oluştur ve başlat")');
+    await page.click('button:has-text("Paketle")');
 
     await page.waitForURL((u) => /\/siparis\/[^/]+$/.test(u.pathname) && !u.pathname.endsWith("/yeni"));
     await expect(page.getByTestId("siparis-basligi")).toContainText(no);
@@ -34,18 +34,28 @@ test.describe("Toplama akışı", () => {
     await expect(page.getByTestId("siparis-durumu")).toHaveAttribute("data-durum", "Tamamlandi");
   });
 
-  test("kırmızı senaryo: ışık yanmaz, alarm üretilir, sipariş kilitlenir", async ({ page }) => {
-    await stokAyarla(token, (await bolmeBul(token, "SOM-M6")).id, 2);
+  test("kırmızı senaryo: form stoktan fazlasını almaz; API'den gelen fazla sipariş kilitlenir", async ({ page }) => {
+    const somun = await bolmeBul(token, "SOM-M6");
+    await stokAyarla(token, somun.id, 2);
     await girisYap(page);
 
-    const no = benzersizNo("E2E-KIRMIZI");
+    // Ekrandan stoktan fazla sipariş girilemez.
     await page.goto("/siparis/yeni");
-    await page.fill("input.girdi >> nth=0", no);
     await urunSec(page, "SOM-M6");
     await page.fill('input[type="number"] >> nth=0', "99");
-    await page.click('button:has-text("Oluştur ve başlat")');
+    await expect(page.getByTestId("satir-stok")).toContainText("yetmez");
+    await expect(page.locator('button:has-text("Paketle")')).toBeDisabled();
 
-    await page.waitForURL((u) => /\/siparis\/[^/]+$/.test(u.pathname) && !u.pathname.endsWith("/yeni"));
+    // Toplu aktarma / API yoluyla gelen fazla sipariş ışık yakmaz, kilitlenir.
+    const no = benzersizNo("E2E-KIRMIZI");
+    const basliklar = { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
+    const siparis = (await (await fetch(`${API}/api/siparisler`, {
+      method: "POST", headers: basliklar,
+      body: JSON.stringify({ siparisNo: no, kalemler: [{ urunId: somun.urunId, miktar: 99 }] }),
+    })).json()) as { id: number };
+    await fetch(`${API}/api/siparisler/${siparis.id}/baslat`, { method: "POST", headers: basliklar });
+
+    await page.goto(`/siparis/${no}`);
     await expect(page.getByTestId("siparis-durumu")).toHaveAttribute("data-durum", "Kilitli");
 
     const kart = page.getByTestId("kalem-karti").first();
@@ -89,7 +99,7 @@ test.describe("Toplama akışı", () => {
     await page.fill("input.girdi >> nth=0", no);
     await urunSec(page, "CIV-M6");
     await page.fill('input[type="number"] >> nth=0', "2");
-    await page.click('button:has-text("Oluştur ve başlat")');
+    await page.click('button:has-text("Paketle")');
     await page.waitForURL((u) => /\/siparis\/[^/]+$/.test(u.pathname) && !u.pathname.endsWith("/yeni"));
 
     const kart = page.getByTestId("kalem-karti").first();

@@ -60,7 +60,7 @@ export default async function hazirla() {
     await sayfa.fill('input[autocomplete="username"]', "admin");
     await sayfa.fill('input[type="password"]', "admin123");
     await sayfa.click('button:has-text("Giriş yap")');
-    await sayfa.waitForURL("**/", { timeout: 30_000 });
+    await sayfa.waitForURL("**/siparisler", { timeout: 30_000 });
   } catch {
     /* giriş yapılamazsa ısıtma yine de denenir */
   }

@@ -45,7 +45,7 @@ export const BOLUMLER: Bolum[] = [
     giris: "/kamera",
     onekler: [],
     sayfalar: [
-      { yol: "/kamera", ad: "Kamera & Tanıma" },
+      { yol: "/kamera", ad: "Kamera & Tanıma", yonetici: true },
       { yol: "/ogretim", ad: "Ürün Öğretimi" },
       { yol: "/donanim", ad: "Tartı Bağlantısı", yonetici: true },
     ],
