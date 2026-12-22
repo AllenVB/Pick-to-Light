@@ -47,6 +47,8 @@ export function KameraGorunumu({ saglik, tani, yenile, dondurulmus, otomatikAc =
   const [degistiriliyor, setDegistiriliyor] = useState(false);
   const [foto, setFoto] = useState<FotografSonucu | null>(null);
   const [cekiliyor, setCekiliyor] = useState(false);
+  /** Sunucu kamerasının en/boy oranı (ör. telefon 16:9). Çerçeve bu oranı alır: kutular görüntüyle birebir oturur. */
+  const [akisOrani, setAkisOrani] = useState<number | null>(null);
   // Fotoğraftan öğretme: nesneler numaralanır, yanlış/tanınmayan nesne doğru ürünle öğretilir.
   const [ogretModu, setOgretModu] = useState(false);
 
@@ -363,9 +365,12 @@ export function KameraGorunumu({ saglik, tani, yenile, dondurulmus, otomatikAc =
         </p>
       )}
 
-      {bagli && !foto && !dondurulmus && <SayimAlaniPaneli {...sayim} />}
+      {/* Fotoğraf çekilince panel yerini korur: kaldırılırsa görüntü yukarı zıplar. */}
+      {bagli && <div className={foto || dondurulmus ? "invisible" : undefined}><SayimAlaniPaneli {...sayim} /></div>}
 
-      <div className="relative aspect-[4/3] w-full overflow-hidden rounded-lg border border-zemin-cizgi bg-neutral-800">
+      <div className="relative w-full overflow-hidden rounded-lg border border-zemin-cizgi bg-neutral-800"
+        style={{ aspectRatio: foto ? foto.genislik / foto.yukseklik : tarayici ? 4 / 3 : akisOrani ?? 4 / 3 }}
+        data-test="goruntu-cercevesi">
         {!bagli && <div className="flex h-full items-center justify-center text-sm text-slate-500">görüntü yok</div>}
 
         {/* Tarayıcı kamerası: yerel video + sunucunun bulduğu kutular */}
@@ -398,13 +403,18 @@ export function KameraGorunumu({ saglik, tani, yenile, dondurulmus, otomatikAc =
             alt="Kamera önizlemesi"
             className="h-full w-full object-contain"
             data-test="kamera-onizleme"
+            onLoad={(e) => {
+              const { naturalWidth: g, naturalHeight: y } = e.currentTarget;
+              if (g > 0 && y > 0) setAkisOrani(g / y);
+            }}
           />
         )}
         {foto && (
           <div className="absolute inset-0 bg-neutral-800" data-test="fotograf-karesi">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={foto.goruntu} alt="Çekilen fotoğraf" className="h-full w-full object-contain" />
-            <TespitKatmani tespitler={foto.tespitler} numarali={ogretModu} />
+            <TespitKatmani tespitler={foto.tespitler} numarali={ogretModu}
+              genislik={foto.genislik} yukseklik={foto.yukseklik} />
             <span className="absolute left-2 top-2 rounded bg-neutral-900/80 px-2 py-1 text-xs font-bold text-white">
               FOTOĞRAF
             </span>

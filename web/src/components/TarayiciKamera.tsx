@@ -131,8 +131,11 @@ export function useTarayiciKamera() {
 }
 
 /** Tespit edilen nesnelerin çevresine kutu ve ürün adı çizer (kutular 640×480 çerçevenin pikselleridir). */
-export function TespitKatmani({ tespitler, numarali = false }: {
+export function TespitKatmani({ tespitler, numarali = false, genislik = KARE_GEN, yukseklik = KARE_YUK }: {
   tespitler: Tespit[];
+  /** Tespitlerin çıkarıldığı karenin piksel boyutu; verilmezse tarayıcı kamerasının gönderdiği boyut. */
+  genislik?: number;
+  yukseklik?: number;
   /** Öğretmede nesneleri listeyle eşleştirmek için etiketlerin başına #1, #2… yazılır. */
   numarali?: boolean;
 }) {
@@ -164,8 +167,8 @@ export function TespitKatmani({ tespitler, numarali = false }: {
         return (
           <div key={i} className={`absolute rounded-sm border-2 ${sinirRenk}`}
             style={{
-              left: `${(x / KARE_GEN) * 100}%`, top: `${(y / KARE_YUK) * 100}%`,
-              width: `${(w / KARE_GEN) * 100}%`, height: `${(h / KARE_YUK) * 100}%`,
+              left: `${(x / genislik) * 100}%`, top: `${(y / yukseklik) * 100}%`,
+              width: `${(w / genislik) * 100}%`, height: `${(h / yukseklik) * 100}%`,
             }}>
             <span className={`absolute -top-5 left-0 whitespace-nowrap rounded px-1 text-[10px] font-bold text-white ${etiketRenk}`}>
               {numarali ? `#${i + 1} ` : ""}{etiketMetin}
