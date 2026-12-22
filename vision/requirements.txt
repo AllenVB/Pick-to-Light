@@ -4,5 +4,6 @@ fastapi
 uvicorn[standard]
 python-multipart
 pyserial>=3.5,<4
+onnxruntime>=1.17
 pytest
 httpx

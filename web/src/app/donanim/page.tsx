@@ -4,9 +4,10 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiHata, api } from "@/lib/api";
 import { vision, type DonanimDurumu, type SahneSayimi, type TaniYaniti, type VisionSaglik } from "@/lib/vision";
 import { KameraGorunumu } from "@/components/KameraGorunumu";
+import { KartlaEsitle } from "@/components/KartlaEsitle";
 import { useKorumaliSayfa } from "@/hooks/useKorumaliSayfa";
 import { useToast } from "@/components/Toast";
-import type { Bolme, Kutu } from "@/types";
+import type { Bolme, Kutu, Urun } from "@/types";
 
 type Parca = "somun" | "civata";
 const PARCALAR: { id: Parca; ad: string }[] = [{ id: "somun", ad: "Somun" }, { id: "civata", ad: "Civata" }];
@@ -27,6 +28,7 @@ export default function DonanimSayfasi() {
   const [donanim, setDonanim] = useState<DonanimDurumu | null>(null);
   const [sahne, setSahne] = useState<SahneSayimi | null>(null);
   const [bolmeler, setBolmeler] = useState<Bolme[]>([]);
+  const [urunler, setUrunler] = useState<Urun[]>([]);
   const [secim, setSecim] = useState<Record<Parca, number | "">>({ somun: "", civata: "" });
   const [port, setPort] = useState("");
   const [onay, setOnay] = useState<Onay | null>(null);
@@ -34,6 +36,7 @@ export default function DonanimSayfasi() {
   const [sonuc, setSonuc] = useState<string | null>(null);
 
   const bolmeleriYenile = useCallback(() => {
+    api.urunler().then(setUrunler).catch(() => undefined);
     api.stokDurumu().then((kutular: Kutu[]) => {
       const hepsi = kutular.flatMap((k) => k.bolmeler ?? []).filter((b) => b.urunId);
       setBolmeler(hepsi);
@@ -147,10 +150,13 @@ export default function DonanimSayfasi() {
           {donanim?.bagli ? (
             <>
               <span className="text-sm font-bold text-durum-yesil">● {donanim.port} bağlı</span>
-              <button className="dugme-ikincil dugme-kucuk" disabled={islemde}
-                onClick={() => {
-                  if (confirm("İki kap da BOŞ mu? Dara alınacak.")) calistir(vision.donanimDara, "Dara alınamadı.");
-                }}>Dara al (kaplar boş)</button>
+              {/* v3 kartında dara kurulum işidir ve stok kaydını kilitleyebilir: yalnızca seri monitörden. */}
+              {donanim.protokol !== "json" && (
+                <button className="dugme-ikincil dugme-kucuk" disabled={islemde}
+                  onClick={() => {
+                    if (confirm("İki kap da BOŞ mu? Dara alınacak.")) calistir(vision.donanimDara, "Dara alınamadı.");
+                  }}>Dara al (kaplar boş)</button>
+              )}
               <button className="dugme-ikincil dugme-kucuk" disabled={islemde}
                 onClick={() => calistir(vision.donanimKes, "Bağlantı kesilemedi.")}>Bağlantıyı kes</button>
             </>
@@ -178,6 +184,8 @@ export default function DonanimSayfasi() {
               : "Karta bağlanın. Arduino Seri Monitör kapalı olmalı.")}
         </p>
       </section>
+
+      <KartlaEsitle donanim={donanim} urunler={urunler} bolmeler={bolmeler} yenile={bolmeleriYenile} />
 
       <div className="grid gap-4 lg:grid-cols-2">
         <KameraGorunumu saglik={saglik} tani={tani} yenile={durumuYenile} />

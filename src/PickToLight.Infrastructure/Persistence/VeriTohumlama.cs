@@ -49,16 +49,17 @@ public static class VeriTohumlama
 
     /// <summary>
     /// Depodaki gerçek ürünler: Civata M6 ve Somun M6 tek cihazlı K-01 kutusunda iki bölme; Pil ve Kancalı Vida kutusuz.
-    /// Yeni ürün eklendiğinde buraya da eklenir.
+    /// Yeni ürün eklendiğinde buraya da eklenir. Birim ağırlıklar tartı kartının (ESP32 v3) değerleridir; kart
+    /// esas kaynaktır, değerler değişirse Donanım sayfasındaki "Kartla eşitle" ile sisteme aktarılır.
     /// </summary>
     private static async Task DepoSetiAsync(AppDbContext db, CancellationToken ct)
     {
-        var civata = new Urun { Sku = "CIV-M6", Ad = "Civata M6", BirimAgirlikG = 10m, GuvenlikStogu = 10 };
-        var somun = new Urun { Sku = "SOM-M6", Ad = "Somun M6", BirimAgirlikG = 5m, GuvenlikStogu = 10 };
+        var civata = new Urun { Sku = "CIV-M6", Ad = "Civata M6", BirimAgirlikG = 41m, GuvenlikStogu = 10 };
+        var somun = new Urun { Sku = "SOM-M6", Ad = "Somun M6", BirimAgirlikG = 30m, GuvenlikStogu = 10 };
         db.Urunler.AddRange(civata, somun,
-            // Henüz kutuya yerleştirilmedi; birim ağırlıkları tartılınca girilecek.
-            new Urun { Sku = "PIL", Ad = "Pil", GuvenlikStogu = 10 },
-            new Urun { Sku = "VID-KNC", Ad = "Kancalı Vida", GuvenlikStogu = 10 });
+            // Henüz kutuya yerleştirilmedi.
+            new Urun { Sku = "PIL", Ad = "Pil", BirimAgirlikG = 11m, GuvenlikStogu = 10 },
+            new Urun { Sku = "VID-KNC", Ad = "Kancalı Vida", BirimAgirlikG = 10m, GuvenlikStogu = 10 });
         await db.SaveChangesAsync(ct);
 
         var ana = YeniKutu("K-01", civata.Id, "A0:B1:C2:D3:E4:01", "C1-R1");

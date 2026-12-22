@@ -13,7 +13,7 @@ export interface AltSayfa {
 }
 
 export interface Bolum {
-  id: "siparis" | "pano" | "stok" | "paketleme" | "ogretim";
+  id: "siparis" | "kamera";
   ad: string;
   aciklama: string;
   ikon: string;
@@ -27,69 +27,28 @@ export interface Bolum {
 export const BOLUMLER: Bolum[] = [
   {
     id: "siparis",
-    ad: "Sipariş Kontrol Paneli",
-    aciklama: "Sipariş oluştur, takip et ve topla",
+    ad: "Siparişler",
+    aciklama: "Sipariş oluştur, başlat ve topla",
     ikon: "☰",
     giris: "/siparisler",
     onekler: ["/siparis"],
     sayfalar: [
       { yol: "/siparisler", ad: "Siparişler" },
       { yol: "/siparis/yeni", ad: "Yeni Sipariş" },
-      { yol: "/operator", ad: "Operatör Ekranı" },
-      { yol: "/siparis/ice-aktar", ad: "Toplu Aktarma", yonetici: true },
     ],
   },
   {
-    id: "pano",
-    ad: "Canlı Pano",
-    aciklama: "Kutular, alarmlar, raporlar ve personel",
-    ikon: "▦",
-    giris: "/",
-    onekler: [],
-    sayfalar: [
-      { yol: "/", ad: "Pano" },
-      { yol: "/alarmlar", ad: "Alarmlar" },
-      { yol: "/kutular", ad: "Kutu & Cihaz", yonetici: true },
-      { yol: "/cihaz-olaylari", ad: "Cihaz Olayları", yonetici: true },
-      { yol: "/raporlar", ad: "Raporlar", yonetici: true },
-      { yol: "/personeller", ad: "Personel", yonetici: true },
-    ],
-  },
-  {
-    id: "stok",
-    ad: "Stok Durumu",
-    aciklama: "Stok, ürünler, hareketler ve sayım",
-    ikon: "▤",
-    giris: "/stok",
-    onekler: [],
-    sayfalar: [
-      { yol: "/stok", ad: "Stok" },
-      { yol: "/urunler", ad: "Ürünler", yonetici: true },
-      { yol: "/hareketler", ad: "Hareket Defteri", yonetici: true },
-      { yol: "/tarti", ad: "Tartı & Sayım", yonetici: true },
-      { yol: "/donanim", ad: "Donanım Doğrulama", yonetici: true },
-    ],
-  },
-  {
-    id: "paketleme",
-    ad: "Paketleme İşlemleri",
-    aciklama: "Paket doğrulama ve kamera tanıma",
-    ikon: "▧",
-    giris: "/paketleme",
-    onekler: [],
-    sayfalar: [
-      { yol: "/paketleme", ad: "Paketleme" },
-      { yol: "/kamera", ad: "Kamera & Tanıma", yonetici: true },
-    ],
-  },
-  {
-    id: "ogretim",
-    ad: "Ürün Öğretimi",
-    aciklama: "Öğretilen fotoğraflar: kontrol et, düzelt, sil",
+    id: "kamera",
+    ad: "Kamera & Stok",
+    aciklama: "Stok = kamerada görülen adet",
     ikon: "◉",
-    giris: "/ogretim",
+    giris: "/kamera",
     onekler: [],
-    sayfalar: [{ yol: "/ogretim", ad: "Öğretilen Görseller" }],
+    sayfalar: [
+      { yol: "/kamera", ad: "Kamera & Tanıma", yonetici: true },
+      { yol: "/ogretim", ad: "Ürün Öğretimi" },
+      { yol: "/donanim", ad: "Tartı Bağlantısı", yonetici: true },
+    ],
   },
 ];
 

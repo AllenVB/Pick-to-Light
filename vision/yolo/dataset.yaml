@@ -1,0 +1,14 @@
+# Pick-to-Light YOLO Instance Segmentation veri seti yapılandırması
+# Not: Bu şablon gerçek kamera fotoğrafları etiketlendikten sonra eğitim için kullanılır.
+# Sentetik verilerle gerçek verileri ayrı klasörlerde tutunuz (ör. dataset_sentetik vs dataset_gercek).
+
+path: ./dataset
+train: images/train
+val: images/val
+test: images/test
+
+names:
+  0: civata
+  1: somun
+  2: vida
+  3: rondela

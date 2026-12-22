@@ -1,5 +1,7 @@
 "use client";
 
+import { SiparisFormu } from "@/components/SiparisFormu";
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { vision, type OgretilenProfil, type TaniYaniti, type VisionSaglik } from "@/lib/vision";
@@ -69,14 +71,17 @@ export default function KameraSayfasi() {
 
   return (
     <div className="space-y-6">
-      <header>
-        <p className="etiket">Görüntü İşleme</p>
-        <h1 className="baslik mt-1">Kamera &amp; Tanıma</h1>
-        <p className="mt-1 text-sm text-slate-400">
-          Kamera hangi ürünün alındığını tanır; baskül gram düşüşü o ürünün birim ağırlığına bölünür.
-          Aynı kutuda farklı ağırlıkta ürünler olsa bile adet doğru hesaplanır.
-          Kamerayı bilgisayarın izniyle <b>tarayıcıdan</b> açabilirsiniz.
-        </p>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="etiket">Görüntü İşleme</p>
+          <h1 className="baslik mt-1">Kamera &amp; Tanıma</h1>
+          <p className="mt-1 text-sm text-slate-400">
+            Kamera hangi ürünün alındığını tanır; baskül gram düşüşü o ürünün birim ağırlığına bölünür.
+            Aynı kutuda farklı ağırlıkta ürünler olsa bile adet doğru hesaplanır.
+            Kamerayı bilgisayarın izniyle <b>tarayıcıdan</b> açabilirsiniz.
+          </p>
+        </div>
+        <Link href="/yolo" className="dugme-ikincil">🗂 YOLO Veri &amp; Etiketleme Stüdyosu</Link>
       </header>
 
       {saglik === null && (
@@ -107,10 +112,39 @@ export default function KameraSayfasi() {
                 {bagli ? "Tanınan ürün yok. Ürünü kameranın önüne koyun." : "—"}
               </p>
             )}
-            {tani && tani.tespitler.length > baskin?.adet! && (
+            {tani && tani.tespitler.some((t) => t.urunId !== null) && (
+              <div className="mt-3 flex flex-wrap gap-1.5" data-test="urun-ozet">
+                {Array.from(
+                  tani.tespitler
+                    .filter((t) => t.urunId !== null)
+                    .reduce((m, t) => {
+                      const k = t.urunId as number;
+                      const prev = m.get(k) ?? { ad: t.urunAdi ?? String(k), adet: 0, guvenToplam: 0 };
+                      prev.adet += 1;
+                      prev.guvenToplam += t.guven;
+                      m.set(k, prev);
+                      return m;
+                    }, new Map<number, { ad: string; adet: number; guvenToplam: number }>())
+                    .entries(),
+                ).map(([uid, info]) => (
+                  <span key={uid} className="rounded-md border border-durum-yesil/40 bg-durum-yesil/10 px-2 py-0.5 text-xs text-slate-200">
+                    <b>{info.ad}</b>: {info.adet} adet (%{Math.round((info.guvenToplam / info.adet) * 100)})
+                  </span>
+                ))}
+              </div>
+            )}
+            {tani && tani.tespitler.some((t) => t.urunId === null) && (
               <p className="ipucu mt-2">
-                {tani.tespitler.filter((t) => t.urunId === null).length} nesne tanınamadı (bilinmiyor)
+                {tani.tespitler.filter((t) => t.urunId === null).length} nesne tanınamadı (bilinmiyor / üst üste)
               </p>
+            )}
+            {tani?.uyarilar && tani.uyarilar.length > 0 && (
+              <div className="mt-3 rounded-lg border border-durum-sari/40 bg-durum-sari/10 px-3 py-2 text-xs text-durum-sari space-y-1"
+                data-test="ust-uste-uyari">
+                {tani.uyarilar.map((u, idx) => (
+                  <p key={idx}>⚠ {u}</p>
+                ))}
+              </div>
             )}
           </div>
 
@@ -150,6 +184,8 @@ export default function KameraSayfasi() {
           </div>
         </section>
       </div>
+
+      <SiparisFormu kompakt />
 
       <OgretmeKarti urunler={urunler} profiller={profiller} tani={tani} bagli={bagli}
         netlikDusuk={saglik?.netlikDusuk} yenile={profilleriYenile} />

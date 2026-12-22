@@ -17,7 +17,7 @@ export default function GirisSayfasi() {
     setYukleniyor(true);
     try {
       oturumYaz(await api.giris(kullaniciAdi, parola));
-      router.replace("/");
+      router.replace("/siparisler");
     } catch (h) {
       setHata(h instanceof ApiHata ? h.message : "Giriş yapılamadı. Backend çalışıyor mu?");
     } finally {

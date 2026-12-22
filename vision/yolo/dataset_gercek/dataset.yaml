@@ -1,0 +1,10 @@
+path: C:/Users/caner44/Desktop/Pick-to-Light/vision/yolo/dataset_gercek
+train: images/train
+val: images/val
+test: images/test
+
+names:
+  0: civata
+  1: somun
+  2: vida
+  3: rondela

@@ -1,14 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { ApiHata, api } from "@/lib/api";
 import { useCanliOlaylar } from "@/hooks/useCanliOlaylar";
 import { useKorumaliSayfa } from "@/hooks/useKorumaliSayfa";
 import { useToast } from "@/components/Toast";
-import { KameraIleToplama } from "@/components/KameraIleToplama";
+import { CiftTeyitliToplama } from "@/components/CiftTeyitliToplama";
 import { GeriSayim } from "@/components/GeriSayim";
+import { OnayEkrani } from "@/components/OnayEkrani";
 import { KalemRozeti, OncelikRozeti, RenkRozeti, SiparisRozeti } from "@/components/Rozet";
 import { IskeletKart } from "@/components/Durumlar";
 import type { DogrulamaGecmisi, Kalem, SiparisDetay, TeyitYontemi } from "@/types";
@@ -189,11 +190,19 @@ export default function SiparisDetaySayfasi() {
   const [hata, setHata] = useState<string | null>(null);
   const toast = useToast();
   const [islem, setIslem] = useState(false);
+  /** Tam ekran onay yalnızca sipariş bu ekran açıkken tamamlanınca ve bir kez gösterilir. */
+  const [onayAcik, setOnayAcik] = useState(false);
+  const onayBekliyor = useRef(false);
 
   const yenile = useCallback(async () => {
     try {
       const d = await api.siparisDetay(decodeURIComponent(no));
       setDetay(d);
+      if (d.durum === "Hazirlaniyor" || d.durum === "KismiTamamlandi") onayBekliyor.current = true;
+      else if (d.durum === "Tamamlandi" && onayBekliyor.current) {
+        onayBekliyor.current = false;
+        setOnayAcik(true);
+      }
       // Toplanmış ya da paketlenmiş siparişte paket doğrulama denemeleri de gösterilir.
       if (d.durum === "Tamamlandi" || d.durum === "KismiTamamlandi" || d.durum === "Paketlendi")
         setGecmis(await api.dogrulamaGecmisi(d.siparisNo).catch(() => []));
@@ -232,7 +241,9 @@ export default function SiparisDetaySayfasi() {
   const bitti = detay.durum === "Tamamlandi" || detay.durum === "Paketlendi" || detay.durum === "Iptal";
   const paketlenebilir = detay.durum === "Tamamlandi" || detay.durum === "KismiTamamlandi";
   const yuzde = Math.round((alinan / Math.max(toplam, 1)) * 100);
-  const yananlar = detay.kalemler.filter((k) => k.durum === "IsikYandi");
+  // Aynı cihazın bölmeleri sırayla yanar; kamera ve tartı sırada bekleyen kalemleri de baştan izler ki
+  // operatör ürünleri birlikte aldığında sıradaki kalem ışığı yanar yanmaz onaylanabilsin.
+  const toplananlar = detay.kalemler.filter((k) => k.durum === "IsikYandi" || k.durum === "Sirada");
 
   // Toplama hızı: yalnızca ölçülmüş kalemlerin ortalaması (ışığı hiç yanmayan sayılmaz).
   const olculenler = detay.kalemler
@@ -330,6 +341,11 @@ export default function SiparisDetaySayfasi() {
         </div>
       </section>
 
+      {onayAcik && (
+        <OnayEkrani siparisNo={detay.siparisNo} kalemler={detay.kalemler.filter((k) => k.durum === "Alindi")}
+          onKapat={() => setOnayAcik(false)} />
+      )}
+
       {detay.durum === "Tamamlandi" && (
         <p className="kart border-durum-yesil/50 bg-durum-yesil/10 text-center text-2xl font-extrabold text-durum-yesil"
           data-test="siparis-onaylandi">
@@ -337,7 +353,7 @@ export default function SiparisDetaySayfasi() {
         </p>
       )}
 
-      {!bitti && yananlar.length > 0 && <KameraIleToplama kalemler={yananlar} onTeyit={yenile} />}
+      {!bitti && toplananlar.length > 0 && <CiftTeyitliToplama kalemler={toplananlar} onTeyit={yenile} />}
 
       {hata && (
         <p className="rounded-lg border border-durum-kirmizi/40 bg-durum-kirmizi/10 px-4 py-3 text-sm text-durum-kirmizi">
