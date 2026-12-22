@@ -20,6 +20,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import renkli
 import tanima
 
 log = logging.getLogger(__name__)
@@ -62,7 +63,8 @@ def _depo_sinif_coz(depo: tanima.ProfilDeposu | None, varsayilan: dict[int, tupl
         # Aynı adlı birden çok profil olabilir (ör. eski "Civata M6" kimliği 1 ve güncel 6): en çok örnekle
         # öğretilmiş olan güncel üründür; ilk sıradakini almak eski/silinmiş kimliğe bağlıyordu.
         eslesenler = sorted(
-            (p for p in profiller if anahtar in str(p.get("ad", "")).lower()),
+            # Kancalı vidayı `renkli` tanır; YOLO'nun düz "vida" sınıfı ona bağlanmaz.
+            (p for p in profiller if anahtar in str(p.get("ad", "")).lower() and "kanca" not in str(p.get("ad", "")).lower()),
             key=lambda p: int(p.get("ornekSayisi", 0) or 0), reverse=True,
         )
         if eslesenler:
@@ -216,10 +218,57 @@ def _civata_uzun_mu(kutu: tuple[int, int, int, int]) -> bool:
     return min(w, h) >= 8 and max(w, h) / max(min(w, h), 1) >= CIVATA_ASGARI_EN_BOY
 
 
-def _dusuk_guvenli_kabul(t: tanima.Tespit, kare_bgr: np.ndarray) -> bool:
+# Kabın rengi delikten göründüğünde (parlak somun, gri-beyaz kap) delik kontrastı kaybolur. Aynı kameradan
+# aynı uzaklıkta görülen somunlar aynı boydadır: karede emin olunan bir somunla aynı boydaki aday da somundur.
+SOMUN_ES_BOY_GUVEN = 0.40
+SOMUN_ES_BOY_ARALIGI = (0.6, 1.6)
+
+
+# Delik kap renginde olsa da kenarı yuvarlak bir çizgi olarak görünür. Çemberin çizgi görülen kısmı gerçek
+# somunlarda ≥0,90; iki somunu birden alan kutuda ≤0,71; kancalı vidanın halkasında 0,83 ölçüldü.
+SOMUN_CEMBER_ORANI = 0.88
+SOMUN_CEMBER_KENAR = 6.0
+
+
+def _somun_cemberi_var(kare_bgr: np.ndarray, kutu: tuple[int, int, int, int]) -> bool:
+    """Kutunun ortasında, tek bir yarıçapta neredeyse tam dolanan bir kenar (deliğin ağzı) var mı."""
+    x, y, w, h = kutu
+    parca = kare_bgr[max(0, y):y + h, max(0, x):x + w]
+    if min(parca.shape[:2]) < 12 or max(w, h) / max(min(w, h), 1) > SOMUN_AZAMI_EN_BOY:
+        return False
+    gri = cv2.cvtColor(cv2.resize(parca, (96, 96), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    gri = cv2.GaussianBlur(gri, (5, 5), 0).astype(np.float32)
+    aci = np.linspace(0, 2 * np.pi, 48, endpoint=False)
+    yaricap = np.arange(14, 40)
+    dx, dy = np.outer(np.cos(aci), yaricap), np.outer(np.sin(aci), yaricap)
+    for cx in range(40, 57, 4):          # delik kutunun tam ortasında olmayabilir (eğik bakış)
+        for cy in range(40, 57, 4):
+            isin = gri[np.clip(np.rint(cy + dy), 0, 95).astype(int), np.clip(np.rint(cx + dx), 0, 95).astype(int)]
+            kenar = np.abs(np.gradient(isin, axis=1)) > SOMUN_CEMBER_KENAR
+            for k in range(2, len(yaricap) - 2):
+                if kenar[:, k - 2:k + 3].any(axis=1).mean() >= SOMUN_CEMBER_ORANI:
+                    return True
+    return False
+
+
+def _somun_mu(t: tanima.Tespit) -> bool:
+    return "somun" in (t.urun_adi or "").lower()
+
+
+def _es_boy_somun(t: tanima.Tespit, kesin: list[tanima.Tespit]) -> bool:
+    alanlar = [k.kutu[2] * k.kutu[3] for k in kesin if _somun_mu(k)]
+    _, _, w, h = t.kutu
+    if not alanlar or t.guven < SOMUN_ES_BOY_GUVEN or max(w, h) / max(min(w, h), 1) > SOMUN_AZAMI_EN_BOY:
+        return False
+    return SOMUN_ES_BOY_ARALIGI[0] <= w * h / max(float(np.median(alanlar)), 1.0) <= SOMUN_ES_BOY_ARALIGI[1]
+
+
+def _dusuk_guvenli_kabul(t: tanima.Tespit, kare_bgr: np.ndarray, kesin: list[tanima.Tespit]) -> bool:
     ad = (t.urun_adi or "").lower()
     if "somun" in ad:
-        return t.guven >= SOMUN_ALT_GUVEN and _somun_deligi_var(kare_bgr, t.kutu)
+        return t.guven >= SOMUN_ALT_GUVEN and (
+            _somun_deligi_var(kare_bgr, t.kutu) or _es_boy_somun(t, kesin)
+            or (t.guven >= SOMUN_ES_BOY_GUVEN and _somun_cemberi_var(kare_bgr, t.kutu)))
     if "civata" in ad:
         return t.guven >= CIVATA_ALT_GUVEN and _civata_uzun_mu(t.kutu)
     return False
@@ -227,17 +276,27 @@ def _dusuk_guvenli_kabul(t: tanima.Tespit, kare_bgr: np.ndarray) -> bool:
 
 def _guvene_gore_suz(tespitler: list[tanima.Tespit], kare_bgr: np.ndarray, esik: float) -> list[tanima.Tespit]:
     """
-    Eşiği geçenler kalır. Eşiğin altındaki somun deliği, civata uzun şekli doğrulanırsa ve eşiği geçmiş
-    başka bir tespitin kutusunun içinde kalmıyorsa kalır (ör. kancalı vidanın halkası "somun" sayılmasın).
+    Eşiği geçenler kalır. Eşiğin altındaki somunun deliği ya da emin olunan somunlarla aynı boyu, civatanın uzun
+    şekli doğrulanırsa kalır; ancak daha önce kabul edilmiş bir parçanın ikinci tespitiyse ya da birkaç
+    parçayı tek kutuya alıyorsa elenir (aynı civata iki kez, kancalı vidanın halkası "somun" sayılmasın).
     """
     kesin = [t for t in tespitler if t.guven >= esik]
-    ek = [
-        t for t in tespitler
-        if t.guven < esik
-        and not any(tanima._kutu_ortusmesi(t.kutu, k.kutu) > 0.6 for k in kesin)
-        and _dusuk_guvenli_kabul(t, kare_bgr)
-    ]
-    kalanlar = {id(t) for t in kesin} | {id(t) for t in ek}
+    adaylar = sorted((t for t in tespitler if t.guven < esik and _dusuk_guvenli_kabul(t, kare_bgr, kesin)),
+                     key=lambda t: t.guven, reverse=True)
+    if not adaylar:
+        return kesin
+    yuk, gen = kare_bgr.shape[:2]
+    maskeler = [_maske_olustur(t, yuk, gen) > 0 for t in kesin]
+    kalanlar = {id(t) for t in kesin}
+    for t in adaylar:
+        if any(tanima._kutu_ortusmesi(t.kutu, k.kutu) > 0.6 for k in kesin if _somun_mu(t) or _somun_mu(k)):
+            continue
+        maske = _maske_olustur(t, yuk, gen) > 0
+        alan = max(int(maske.sum()), 1)
+        if any((ortak := int((maske & m).sum())) > 0.5 * alan or ortak > 0.5 * max(int(m.sum()), 1) for m in maskeler):
+            continue
+        maskeler.append(maske)
+        kalanlar.add(id(t))
     return [t for t in tespitler if id(t) in kalanlar]
 
 
@@ -589,7 +648,8 @@ class HibritTanima:
             yolo_ham = _guvene_gore_suz(yolo_ham, kare_bgr, etkin_esik)
             yolo_t = _yolo_tespit_dogrula(yolo_ham, kare_bgr, zemin_bgr=zemin_bgr)
             if self.hibrit_mod == "yolo_oncelikli":
-                return yolo_t
+                # Pil ve kancalı vida modelin bilmediği ürünlerdir: renk ve şekilleriyle ayrıca aranır.
+                return renkli.birlestir(yolo_t, renkli.tani(kare_bgr, renkli.urunleri_coz(depo)))
             cv_tespitler = tanima.tani(kare_bgr, depo, min_guven=min_guven, zemin_bgr=zemin_bgr)
             return _hibrit_birlestir(cv_tespitler, yolo_t)
         except Exception as hata:

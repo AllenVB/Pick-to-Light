@@ -34,8 +34,10 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
 import agirlik
+import birlesik
 import donanim
 import kaynak as kaynak_modulu
+import renkli
 import sam_etiketleyici
 import takip
 import tanima
@@ -697,6 +699,50 @@ def _kare_sayimi(tespitler: list[tanima.Tespit]) -> tuple[dict[int, int], dict[i
     return adetler, adlar, bilinmeyen
 
 
+birlesik_sayim = birlesik.BirlesikSayim()
+birlesik_kilidi = threading.Lock()
+
+
+def _tarti_birimleri(kart: dict) -> dict[int, birlesik.Birim]:
+    """Kartın birim ağırlıklarını sistemdeki ürün kimliklerine bağlar (adın ilk kelimesi eşleşir)."""
+    siniflar = yolo_hibrit._depo_sinif_coz(depo, hibrit.sinif_haritasi)
+    urunler = [siniflar[c] for c in (0, 1) if c in siniflar] + list(renkli.urunleri_coz(depo).values())
+    birimler: dict[int, birlesik.Birim] = {}
+    for kimlik, ad in urunler:
+        anahtar = donanim._ascii(ad).split()[0]
+        for u in kart["stok"]:
+            if u["birimG"] and anahtar in donanim._ascii(u["ad"]).split():
+                birimler[kimlik] = birlesik.Birim(ad, float(u["birimG"]))
+                break
+    return birimler
+
+
+def _tartiyla_tamamla(gorunen: dict[int, int], kamera_kararli: bool, sanal: bool) -> tuple[birlesik.Sonuc, bool]:
+    """
+    Görünen adetleri tartıyla tamamlar; ikinci değer sayımın kararlı olup olmadığıdır. Tartı bağlıyken ağırlık
+    oturmadan sayım kararlı sayılmaz: el kaptayken gizli parçalar bir an yok görünüp alınmış sanılmasın.
+    """
+    ozet = donanim.tarti.ozet()
+    kart = ozet["kart"]
+    if sanal or not donanim.baglanti.bagli or kart is None or not kart["taze"]:
+        return birlesik.Sonuc("tartisiz", gorunen), kamera_kararli
+    if ozet["gram"] is None or not kart["kararli"]:
+        return birlesik.Sonuc("tartisiz", gorunen), False
+    with birlesik_kilidi:
+        s = birlesik_sayim.say(gorunen, ozet["gram"], _tarti_birimleri(kart))
+    # Yığında kamera sayımı kareden kareye oynayabilir; ağırlık adedi açıklıyorsa sayım yine kesindir.
+    return s, kamera_kararli or s.durum in ("uyumlu", "tamamlandi")
+
+
+def _gizli_uyarisi(s: birlesik.Sonuc, birim_adlari: dict[int, str]) -> list[str]:
+    if s.durum == "tamamlandi":
+        liste = ", ".join(f"{n} {birim_adlari.get(u, u)}" for u, n in s.gizli.items())
+        return [f"Altta kalan {liste} kamerada görünmüyor; tartıdan sayıldı."]
+    if s.durum == "belirsiz" and s.eksik_g > 0:
+        return [f"Tartı, kamerada görünenden {s.eksik_g:.0f} g fazla: üst üste duran ürünleri ayırın."]
+    return []
+
+
 @app.get("/sahne")
 def sahne():
     """
@@ -737,7 +783,13 @@ def sahne():
     son_iki_tutarli = len(sayimlar) >= 2 and all(_medyana_uyar(adet, b) for adet, _, b in sayimlar[-2:])
     kararli = len(sayimlar) >= 3 and uyan / len(sayimlar) >= 0.7 and son_iki_tutarli
 
-    urunler = [{"urunId": u, "urunAdi": adlar[u], "adet": n} for u, n in medyanlar.items() if n > 0]
+    sonuc, kararli = _tartiyla_tamamla(
+        {u: n for u, n in medyanlar.items() if n > 0}, kararli, kaynak is not None and kaynak.ad == "sim")
+    if sonuc.durum == "tamamlandi":
+        adlar |= {u: b.ad for u, b in _tarti_birimleri(donanim.tarti.ozet()["kart"] or {"stok": []}).items()}
+
+    urunler = [{"urunId": u, "urunAdi": adlar.get(u, str(u)), "adet": n,
+                "gizli": sonuc.gizli.get(u, 0)} for u, n in sorted(sonuc.adetler.items()) if n > 0]
     return {
         "kaynak": kaynak.ad if kaynak is not None else "",
         "urunler": urunler,
@@ -745,7 +797,8 @@ def sahne():
         "nesneSayisi": sum(u["adet"] for u in urunler) + medyan_bilinmeyen,
         "kararli": kararli,
         "kareSayisi": len(sayimlar),
-        "uyarilar": tanima.sahne_uyarilari(taze[-1]["tespitler"]),
+        "tartiDurumu": sonuc.durum,
+        "uyarilar": tanima.sahne_uyarilari(taze[-1]["tespitler"]) + _gizli_uyarisi(sonuc, adlar),
     }
 
 

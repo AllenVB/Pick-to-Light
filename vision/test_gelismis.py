@@ -923,3 +923,31 @@ def test_esigi_gecen_tespitler_delik_kontrolu_olmadan_kalir():
     t = [tanima.Tespit(7, "Somun M6", 0.90, (40, 40, 60, 60), 2800.0, durum="tanindi")]
 
     assert yolo_hibrit._guvene_gore_suz(t, kare, esik=0.65) == t
+
+
+def test_deligi_kap_renginde_somun_emin_olunan_somunla_ayni_boydaysa_kabul_edilir():
+    kare = _somun_karesi(delikli=False)
+    emin = tanima.Tespit(7, "Somun M6", 0.80, (120, 120, 58, 60), 2700.0, durum="tanindi")
+    es_boy = tanima.Tespit(7, "Somun M6", 0.45, (40, 40, 60, 60), 2800.0, durum="tanindi")
+    kucuk = tanima.Tespit(7, "Somun M6", 0.45, (150, 20, 25, 25), 500.0, durum="tanindi")   # ör. civata başı
+
+    assert yolo_hibrit._guvene_gore_suz([emin, es_boy, kucuk], kare, esik=0.65) == [emin, es_boy]
+
+
+def test_ayni_civatanin_ikinci_tespiti_ayri_civata_sayilmaz_komsusu_sayilir():
+    kare = np.zeros((400, 400, 3), dtype=np.uint8)
+    birinci = tanima.Tespit(6, "Civata M6", 0.58, (100, 40, 60, 300), 15000.0, durum="tanindi")
+    kopya = tanima.Tespit(6, "Civata M6", 0.44, (95, 45, 45, 240), 9000.0, durum="tanindi")
+    komsu = tanima.Tespit(6, "Civata M6", 0.42, (170, 40, 60, 300), 15000.0, durum="tanindi")
+
+    assert yolo_hibrit._guvene_gore_suz([birinci, kopya, komsu], kare, esik=0.65) == [birinci, komsu]
+
+
+def test_tek_basina_deligi_kap_renginde_somun_delik_kenarindan_taninir():
+    kare = np.full((200, 200, 3), 190, dtype=np.uint8)
+    cv2.circle(kare, (70, 70), 30, (175, 175, 175), -1)
+    cv2.circle(kare, (70, 70), 15, (190, 190, 190), -1)   # delikten kap görünüyor
+    cv2.circle(kare, (70, 70), 15, (90, 90, 90), 2)       # deliğin gölgeli kenarı
+    somun = tanima.Tespit(7, "Somun M6", 0.52, (40, 40, 60, 60), 2800.0, durum="tanindi")
+
+    assert yolo_hibrit._guvene_gore_suz([somun], kare, esik=0.65) == [somun]
