@@ -1,9 +1,55 @@
 # Akıllı Depo — Pick-to-Light ve Anlık Stok Yönetim Sistemi
 
+> Elektrik Mühendisliği × Yazılım Mühendisliği ortak projesi
+
 Sipariş numarasına göre doğru kutuyu **LED ile gösteren**, operatör teyidiyle **stoğu otomatik düşen**,
 yetersiz stokta **alarm veren** depo toplama sistemi.
 
-> Elektrik Mühendisliği × Yazılım Mühendisliği ortak projesi · 8 haftalık prototip
+<p align="center">
+  <img src="docs/gorseller/ekip.webp" alt="Proje ekibi, demo masasının önünde" width="820">
+</p>
+
+Depoda en sık yapılan hata, yanlış kutudan ya da yanlış adette ürün almaktır. Bu proje bu hatayı üç
+katmanda yakalar: **ışık** doğru kutuyu gösterir, **kamera** alınan ürünü ve adedi sayar, **tartı**
+eksilen ağırlıkla bunu teyit eder. Kamera ile tartı aynı sonucu verdiğinde sipariş kendiliğinden onaylanır
+ve stok düşer; operatörün ekrana dokunması gerekmez.
+
+### Öne çıkanlar
+
+- **Kamera + tartı çift teyidi.** Ürün adedi telefon kamerasıyla (YOLO11n-seg) sayılır, ESP32 tartı
+  aynı alımı ağırlık düşüşünden doğrular. Biri susarsa diğeriyle devam edilir.
+- **Stok = kameranın gördüğü.** Kutuya ürün eklenince ya da çıkarılınca stok kendiliğinden güncellenir;
+  sayım için kimse liste tutmaz.
+- **Üst üste duran ürünler.** Kameranın göremediği alttaki parça, toplam ağırlık ve birim ağırlıklardan
+  bulunur. Sistem emin değilse sayı uydurmaz, ürünleri ayırmanızı ister.
+- **Yeni ürün öğretmek kolay.** Ürünü kameraya koyup fotoğraf çekmek ve doğru ürünü seçmek yeterli.
+  Civata, somun, pil ve kancalı vida tanınıyor.
+- **Paketleme doğrulaması.** Paket kapanmadan önce kamera içeriği siparişle karşılaştırır, eksik ve
+  fazla ürünü satır satır gösterir.
+- **Anlık ekranlar.** Işık, stok ve sipariş durumu SignalR ile sayfa yenilemeden güncellenir.
+
+### Nasıl çalışır
+
+| 1 · Sipariş girilir | 2 · Ürünler alınır |
+|---|---|
+| ![Sipariş girişi: kamerada görünen stok ve sipariş formu](docs/gorseller/1-siparis-girisi.png) | ![Toplama ekranı: ışığı yanan kalem ve sırada bekleyen kalem](docs/gorseller/2-toplama.png) |
+| Kamerada o an kaç ürün görünüyorsa stok odur. Sipariş bu stoktan fazlasını isteyemez. | Kutunun ışığı yanar. Aynı cihazdaki diğer kalem sıraya girer, ışığı sırası gelince yanar. |
+| **3 · Sipariş kendiliğinden onaylanır** | **4 · Paket doğrulanır** |
+| ![Sipariş onaylandı ekranı: iki kalem alındı](docs/gorseller/3-siparis-onaylandi.png) | ![Paketleme: kamera fazla konan civata ve somunu yakalıyor](docs/gorseller/4-paket-dogrulama.webp) |
+| Kamera ve tartı alınan adedi doğrulayınca kalemler “Alındı” olur, stok düşer. | Pakette fazla ya da eksik ürün varsa kamera bunu ürün bazında gösterir. |
+
+### Mimari
+
+```
+Telefon kamerası ──► Görüntü servisi (Python · FastAPI · YOLO11n-seg) ──┐
+ESP32 tartı (USB) ─┘                                                    │
+                                                                        ▼
+ESP32 kutular ◄── MQTT ──► API (ASP.NET Core · PostgreSQL) ◄──► Web arayüzü (Next.js · SignalR)
+```
+
+---
+
+## Işık kuralı
 
 ```
 Sipariş no  →  kutu eşleştirme  →  atomik stok rezervasyonu  →  LED yanar
