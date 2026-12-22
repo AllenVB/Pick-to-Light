@@ -9,6 +9,8 @@ import { useToast } from "@/components/Toast";
 import type { Kalem } from "@/types";
 
 const TARTI_YOKLAMA_MS = 2000;
+/** Bağlı kart art arda bu kadar yoklamada ağırlık vermezse kamera tek başına onaylar (sipariş takılmaz). */
+const TARTI_SESSIZ_YOKLAMA = 4;
 
 /**
  * Çift teyitli toplama: ürünler kaplardan alınınca tartı (ESP32) "x adet alındı" der, kamera da kapta aynı
@@ -27,8 +29,14 @@ export function CiftTeyitliToplama({ kalemler, onTeyit }: { kalemler: Kalem[]; o
 
   useEffect(() => {
     let iptal = false;
+    let sessiz = 0;
     const yokla = () => vision.donanim()
-      .then((d) => { if (!iptal) setTartiBagli(!!d?.bagli && d.protokol === "json"); })
+      .then((d) => {
+        if (iptal) return;
+        const bagli = !!d?.bagli && d.protokol === "json";
+        sessiz = bagli && !(d?.kart?.taze && d.gram !== null) ? sessiz + 1 : 0;
+        setTartiBagli(bagli && sessiz < TARTI_SESSIZ_YOKLAMA);
+      })
       .catch(() => { if (!iptal) setTartiBagli(false); });
     void yokla();
     const t = setInterval(yokla, TARTI_YOKLAMA_MS);

@@ -110,10 +110,12 @@ export interface FotografKaydi {
 
 /** Birkaç karenin medyanıyla oturmuş sahne sayımı. */
 export interface SahneSayimi {
-  urunler: { urunId: number; urunAdi: string; adet: number }[];
+  /** `gizli`: adedin kamerada görünmeyen (altta kalan), tartıdan bulunan kısmı. */
+  urunler: { urunId: number; urunAdi: string; adet: number; gizli?: number }[];
   bilinmeyen: number;
   nesneSayisi: number;
   kararli: boolean;
+  tartiDurumu?: "uyumlu" | "tamamlandi" | "belirsiz" | "tutarsiz" | "tartisiz";
   uyarilar?: string[];
 }
 

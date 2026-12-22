@@ -1,31 +1,40 @@
 /**
- * Tartıyla (ESP32 v3 kartı) toplama kuralı: siparişteki ürün kartta seçiliyken ekranında tam
- * "-N" görünürse (N = istenen adet) kalem onaylanır. Kart işlemi kendi belleğine kaydederse gelen
- * işlem satırı da aynı kuralla onaylar.
+ * Tartıyla (ESP32 v3 kartı) toplama kuralı: alınan ürün, toplam ağırlığın düşüşünden anlaşılır.
  *
- * Tek okumaya güvenilmez: "-N" art arda TARTI_ONAY_OKUMA farklı rapor boyunca görünmelidir. Onaydan
- * sonra aynı alım ikinci bir siparişi onaylamasın diye o ürün kilitlenir; kart ekranı "-N"den çıkınca
- * (kaydedildi ya da iptal edildi) kilit açılır, kaydedildiyse o işlem satırı da yok sayılır.
+ * Kartın kendi "seç / ölçümü aç / onayla" adımları kullanılmaz: civata–somun düzeninde ölçümü bilgisayarın,
+ * pil–kanca düzeninde düğmenin başlatması gerekir ve sipariş bu adımları bekleyip takılıyordu. Kart her
+ * durumda toplam ağırlığı ve birim ağırlıkları gönderir; düzen ne olursa olsun bu ikisi yeterlidir.
+ *
+ * - Ekran açılınca oturmuş ilk ağırlık taban alınır.
+ * - Düşüş siparişin tamamına uyuyorsa hepsi, yalnızca tek bir ürün bileşimine uyuyorsa o ürünler onaylanır.
+ *   Birden çok bileşim uyuyorsa (ör. 1 pil 11 g, 1 kanca 10 g) kalan ürünlerin alınması beklenir.
+ * - Tek okumaya güvenilmez: art arda TARTI_ONAY_OKUMA farklı kararlı raporun aynı ağırlığı göstermesi gerekir.
  */
 import type { DonanimDurumu, TartiStokKalemi } from "@/lib/vision";
 
-/** "-N" kaç farklı kart raporunda (≈0,55 sn arayla) görünmeli. */
+/** Ağırlık kaç farklı kart raporunda (≈0,55 sn arayla) aynı kalmalı. */
 export const TARTI_ONAY_OKUMA = 2;
+/** Art arda raporlar bu kadar gram içinde kalırsa ağırlık oturmuştur. */
+const OTURMA_G = 1.5;
+const TOLERANS_ASGARI_G = 2.5;
+/** En hafif iki ürün 10 g ve 11 g: tolerans yarım ürünü geçmemelidir. */
+const TOLERANS_AZAMI_G = 4.5;
+const TOLERANS_ORANI = 0.03;
 
 export interface TartiToplamaDurumu {
-  /** Bu ekran açılmadan önceki işlemler yok sayılır. */
-  tabanIslemNo: number | null;
-  /** Kart malzemesi başına art arda "-N" okuması. */
-  eslesme: Record<string, { seq: number | null; tekrar: number }>;
-  /** Canlı "-N" ile onaylanmış, kartta henüz kaydedilmemiş malzemeler. */
-  kilit: Record<string, true>;
+  tabanG: number | null;
+  aday: { gram: number; seq: number | null; tekrar: number } | null;
+  /** Tartının onayladığı ürünler; ağırlıkları tabandan düşülmüştür. */
+  onaylanan: Record<number, true>;
+  /** Önceki yoklamada beklenen ağırlıklar: başka yolla onaylanıp listeden çıkan ürünü tabandan düşmek için. */
+  beklenen: Record<number, number>;
 }
 
-export const tartiBosDurum = (): TartiToplamaDurumu => ({ tabanIslemNo: null, eslesme: {}, kilit: {} });
+export const tartiBosDurum = (): TartiToplamaDurumu => ({ tabanG: null, aday: null, onaylanan: {}, beklenen: {} });
 
 export interface TartiIstegi { urunId: number; urunAdi: string; istenen: number }
 
-export type TartiSatirDurumu = "bekle" | "tanimsiz" | "sec" | "ac" | "al" | "eksik" | "fazla" | "onay";
+export type TartiSatirDurumu = "bekle" | "tanimsiz" | "al" | "eksik" | "fazla" | "onay";
 
 export interface TartiSatiri extends TartiIstegi {
   kartAdi: string | null;
@@ -55,75 +64,89 @@ export function kartUrunu(urunAdi: string, stok: TartiStokKalemi[]): TartiStokKa
   return stok.find((u) => sade(u.ad).split(/\s+/).includes(anahtar) || sade(u.id) === anahtar) ?? null;
 }
 
+const tolerans = (gram: number) => Math.min(TOLERANS_AZAMI_G, Math.max(TOLERANS_ASGARI_G, gram * TOLERANS_ORANI));
+const uyar = (olculen: number, beklenen: number) => Math.abs(olculen - beklenen) <= tolerans(beklenen);
+
+interface Beklenen { urunId: number; gram: number }
+
+/** Düşüşe uyan ürünler: önce siparişin tamamı, sonra tek anlamlı bir alt küme. Belirsizse boş. */
+function uyanUrunler(dusus: number, bekleyen: Beklenen[]): Beklenen[] {
+  const toplam = (l: Beklenen[]) => l.reduce((t, b) => t + b.gram, 0);
+  if (!bekleyen.length) return [];
+  if (uyar(dusus, toplam(bekleyen))) return bekleyen;
+  if (bekleyen.length > 8) return [];
+  const uyanlar: Beklenen[][] = [];
+  for (let m = 1; m < (1 << bekleyen.length) - 1; m++) {
+    const kume = bekleyen.filter((_, i) => m & (1 << i));
+    if (uyar(dusus, toplam(kume))) uyanlar.push(kume);
+  }
+  return uyanlar.length === 1 ? uyanlar[0] : [];
+}
+
 export function tartiIsle(onceki: TartiToplamaDurumu, d: DonanimDurumu | null,
   istekler: TartiIstegi[]): TartiSonucu {
   const kart = d?.bagli ? d.kart ?? null : null;
-  if (!d || !kart || !kart.taze) {
+  if (!d || !kart || !kart.taze || d.gram === null) {
     return {
-      durum: { ...onceki, eslesme: {} }, hazir: false, onaylanacak: [],
+      durum: { ...onceki, aday: null }, hazir: false, onaylanacak: [],
       satirlar: istekler.map((i) => ({ ...i, kartAdi: null, durum: "bekle", mesaj: "Tartıdan veri bekleniyor" })),
     };
   }
 
-  const durum: TartiToplamaDurumu = { ...onceki, eslesme: { ...onceki.eslesme }, kilit: { ...onceki.kilit } };
-  const taban = durum.tabanIslemNo ?? d.sonIslemNo ?? 0;
-  const yeniIslemler = (d.islemler ?? []).filter((i) => i.no > taban);
-  durum.tabanIslemNo = Math.max(taban, d.sonIslemNo ?? 0);
-
-  // Kartta kaydedilen işlem: canlı okumayla zaten onaylandıysa yalnızca kilidi kapatır.
-  const islemOnayi = new Map<string, number>();
-  for (const islem of yeniIslemler) {
-    if (durum.kilit[islem.malzeme]) delete durum.kilit[islem.malzeme];
-    else islemOnayi.set(islem.malzeme, islem.adet);
-  }
-  // Kart ekranı onay bekleyen değişimden çıktıysa (iptal) kilit açılır.
-  for (const malzeme of Object.keys(durum.kilit))
-    if (kart.secili !== malzeme || kart.durum !== "pending") delete durum.kilit[malzeme];
-
-  const onaylanacak: number[] = [];
-  const satirlar = istekler.map((i): TartiSatiri => {
+  const durum: TartiToplamaDurumu = { ...onceki, onaylanan: { ...onceki.onaylanan } };
+  const urunler = istekler.map((i) => {
     const k = kartUrunu(i.urunAdi, kart.stok);
-    if (!k) return { ...i, kartAdi: null, durum: "tanimsiz", mesaj: "Bu ürün tartıda tanımlı değil" };
-    const satir = (s: TartiSatirDurumu, mesaj: string): TartiSatiri => ({ ...i, kartAdi: k.ad, durum: s, mesaj });
-
-    const kayitli = islemOnayi.get(k.id);
-    if (kayitli !== undefined) {
-      if (kayitli === -i.istenen) {
-        onaylanacak.push(i.urunId);
-        return satir("onay", `Tartı ${kayitli} kaydetti`);
-      }
-      if (kayitli < 0) return satir(-kayitli > i.istenen ? "fazla" : "eksik",
-        `Tartı ${kayitli} kaydetti; ${i.istenen} adet istenmişti`);
-    }
-
-    if (kart.secili !== k.id) {
-      delete durum.eslesme[k.id];
-      return satir("sec", `Tartıda ${k.ad} seçin (kısa basın)`);
-    }
-    if (durum.kilit[k.id]) return satir("onay", "Onaylandı; tartıda uzun basıp kaydedin");
-    if (kart.durum === "ready") return satir("ac", "1,8 sn basılı tutup bırakın: ölçüm açılsın");
-    if (kart.durum === "armed") return satir("al", `${i.istenen} adet ${i.urunAdi} alın`);
-
-    const okunan = kart.durum === "pending" && kart.kararli ? kart.bekleyenAdet : null;
-    if (okunan === -i.istenen) {
-      const e = durum.eslesme[k.id];
-      const tekrar = !e ? 1 : e.seq === kart.seq ? e.tekrar : e.tekrar + 1;
-      durum.eslesme[k.id] = { seq: kart.seq, tekrar };
-      if (tekrar >= TARTI_ONAY_OKUMA) {
-        onaylanacak.push(i.urunId);
-        durum.kilit[k.id] = true;
-        delete durum.eslesme[k.id];
-      }
-      return satir("onay", `Tartı ${okunan} gösteriyor`);
-    }
-    delete durum.eslesme[k.id];
-    if (okunan !== null && okunan < -i.istenen)
-      return satir("fazla", `Tartı ${okunan} gösteriyor: ${-okunan - i.istenen} adet geri koyun`);
-    if (okunan !== null && okunan < 0)
-      return satir("eksik", `Tartı ${okunan} gösteriyor: ${i.istenen + okunan} adet daha alın`);
-    if (okunan !== null && okunan > 0) return satir("fazla", `Tartıya ${okunan} adet kondu; ürün alınmalı`);
-    return satir("bekle", "Tartı ölçümü bekleniyor");
+    return { ...i, kartAdi: k?.ad ?? null, birimG: k?.birimG && k.birimG > 0 ? k.birimG : null };
   });
 
-  return { durum, hazir: true, satirlar, onaylanacak: [...new Set(onaylanacak)] };
+  // Ağırlık oturdu mu: art arda farklı kararlı raporlar aynı değeri göstermeli.
+  const gram = d.gram;
+  if (!kart.kararli) durum.aday = null;
+  else if (!durum.aday || Math.abs(durum.aday.gram - gram) > OTURMA_G) durum.aday = { gram, seq: kart.seq, tekrar: 1 };
+  else if (durum.aday.seq !== kart.seq) durum.aday = { ...durum.aday, seq: kart.seq, tekrar: durum.aday.tekrar + 1 };
+  const oturdu = (durum.aday?.tekrar ?? 0) >= TARTI_ONAY_OKUMA;
+
+  // Taban, sipariş açıldıktan sonra ürün eklenirse yükselir; alınan ürünle asla düşmez.
+  if (oturdu && (durum.tabanG === null || gram > durum.tabanG + TOLERANS_AZAMI_G)) durum.tabanG = gram;
+
+  // Elle / başka yolla onaylanıp listeden çıkan ürün gerçekten alındıysa ağırlığı kalanlara yazılmaz.
+  for (const [id, agirlik] of Object.entries(onceki.beklenen)) {
+    if (urunler.some((u) => u.urunId === Number(id)) || durum.onaylanan[Number(id)] || durum.tabanG === null) continue;
+    if (durum.tabanG - gram >= agirlik - tolerans(agirlik)) durum.tabanG -= agirlik;
+  }
+
+  const bekleyen = urunler
+    .filter((u) => u.birimG !== null && !durum.onaylanan[u.urunId])
+    .map((u) => ({ urunId: u.urunId, gram: u.istenen * u.birimG! }));
+  const onaylanacak = oturdu && durum.tabanG !== null ? uyanUrunler(durum.tabanG - gram, bekleyen) : [];
+  for (const b of onaylanacak) {
+    durum.onaylanan[b.urunId] = true;
+    durum.tabanG! -= b.gram;
+  }
+  const kalan = bekleyen.filter((b) => !durum.onaylanan[b.urunId]);
+  durum.beklenen = Object.fromEntries(kalan.map((b) => [b.urunId, b.gram]));
+
+  const dusus = durum.tabanG === null ? 0 : durum.tabanG - gram;
+  const kalanG = kalan.reduce((t, b) => t + b.gram, 0);
+  const satirlar = urunler.map((u): TartiSatiri => {
+    const satir = (s: TartiSatirDurumu, mesaj: string): TartiSatiri =>
+      ({ urunId: u.urunId, urunAdi: u.urunAdi, istenen: u.istenen, kartAdi: u.kartAdi, durum: s, mesaj });
+    if (durum.onaylanan[u.urunId]) return satir("onay", `Tartı: ${u.istenen} adet alındı`);
+    if (u.birimG === null) return satir("tanimsiz", "Bu ürün tartıda tanımlı değil");
+    if (durum.tabanG === null) return satir("bekle", "Tartı başlangıç ağırlığını ölçüyor");
+    if (!oturdu) return satir("bekle", "Tartının oturması bekleniyor");
+    if (dusus <= TOLERANS_AZAMI_G) return satir("al", `${u.istenen} adet ${u.urunAdi} alın`);
+    if (kalan.length === 1) {
+      const adet = Math.round(dusus / u.birimG);
+      if (adet > 0 && uyar(dusus, adet * u.birimG))
+        return adet < u.istenen
+          ? satir("eksik", `Tartı: ${adet} adet alındı; ${u.istenen - adet} adet daha alın`)
+          : satir("fazla", `Tartı: ${adet} adet alındı; ${adet - u.istenen} adet geri koyun`);
+    }
+    return dusus > kalanG + tolerans(kalanG)
+      ? satir("fazla", `Tartı: ${Math.round(dusus)} g alındı, ${Math.round(kalanG)} g bekleniyordu; fazlasını geri koyun`)
+      : satir("eksik", `Tartı: ${Math.round(dusus)} g alındı, ${Math.round(kalanG)} g bekleniyor`);
+  });
+
+  return { durum, hazir: true, satirlar, onaylanacak: onaylanacak.map((b) => b.urunId) };
 }

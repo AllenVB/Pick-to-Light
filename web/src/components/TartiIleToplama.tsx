@@ -18,8 +18,8 @@ const RENK: Record<string, string> = {
 };
 
 /**
- * Siparişin ışığı yanan kalemleri için tartıyla (ESP32) toplama: kart ekranında sipariş edilen
- * ürün seçiliyken tam "-N" görünürse ya da kart "-N" işlemini kaydederse kalem teyit edilir.
+ * Siparişin kalemleri için tartıyla (ESP32) toplama: kaplardaki toplam ağırlık istenen ürünler kadar
+ * düşünce kalem teyit edilir. Kartta düğmeye basmak gerekmez.
  */
 export function TartiIleToplama({ kalemler, onTeyit, bildir }: {
   kalemler: Kalem[];
@@ -105,10 +105,9 @@ export function TartiIleToplama({ kalemler, onTeyit, bildir }: {
           </p>
         </div>
       ))}
-      {donanim.mesaj && <p className="ipucu">Tartı: {donanim.mesaj}</p>}
       <p className="ipucu">
-        Tartıda ürünü seçin, 1,8 sn basıp ölçümü açın ve istenen adedi alın. Ekranda tam “-adet” görününce
-        sipariş onaylanır; sonra tartıda uzun basıp işlemi kaydedin.
+        Ürünleri kaplardan alıp elinizi çekin; kartta düğmeye basmanız gerekmez.
+        {donanim.gram !== null && <> Tartı şu an {donanim.gram.toFixed(0)} g gösteriyor.</>}
       </p>
     </section>
   );

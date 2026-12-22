@@ -30,14 +30,14 @@ export function KameraStokEsitleyici() {
         const saglik = await vision.saglik();
         // Sanal sahne stoğa yazılmaz. Kamerada hiç ürün yoksa da yazılmaz: kaynak değişimi ya da boş/eski kare
         // bütün stoğu sıfırlamasın (stok tükenince son ürün siparişle alınır, sayım gerekmez).
-        const tani = saglik?.kareVar && saglik.kameraHazir !== false && !saglik.kameraSorunu && !saglik.sanal
-          ? await vision.tani()
+        const sahne = saglik?.kareVar && saglik.kameraHazir !== false && !saglik.kameraSorunu && !saglik.sanal
+          ? await vision.sahneSayimi()
           : null;
-        if (!tani || tani.tespitler.length === 0) {
+        if (!sahne || sahne.urunler.length === 0 || !sahne.kararli) {
           son.current = { anahtar: "", tekrar: 0 };
           return;
         }
-        const sayim = kameraSayimi(tani.tespitler);
+        const sayim = kameraSayimi(sahne);
         const anahtar = JSON.stringify(Object.entries(sayim).sort());
         son.current = anahtar === son.current.anahtar
           ? { anahtar, tekrar: son.current.tekrar + 1 }

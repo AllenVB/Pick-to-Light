@@ -26,6 +26,7 @@ export function KameraIleToplama({ kalemler, onTeyit, bildir }: {
   const [saglik, setSaglik] = useState<VisionSaglik | null | undefined>(undefined);
   const [tani, setTani] = useState<TaniYaniti | null>(null);
   const [sonuc, setSonuc] = useState<ToplamaSonucu | null>(null);
+  const [notlar, setNotlar] = useState<string[]>([]);
   const [adlar, setAdlar] = useState<Record<number, string>>({});
   const durum = useRef(bosDurum());
   const kalemRef = useRef(kalemler);
@@ -33,6 +34,7 @@ export function KameraIleToplama({ kalemler, onTeyit, bildir }: {
   // Teyidi gönderilen kalemler: liste yenilenene kadar ikinci kez gönderilmesin.
   const gonderilen = useRef(new Set<number>());
   const mesgul = useRef(false);
+  const oncekiIstenen = useRef<number[]>([]);
 
   const durumuYenile = useCallback(() => {
     vision.saglik().then(setSaglik);
@@ -51,9 +53,15 @@ export function KameraIleToplama({ kalemler, onTeyit, bildir }: {
       const sahne = s && !s.kameraSorunu && !s.zeminUyumsuz ? await vision.sahneSayimi().catch(() => null) : null;
       if (!sahne) { setSonuc(null); durum.current = { ...durum.current, sonImza: "", tekrar: 0 }; return; }
 
+      setNotlar(sahne.uyarilar ?? []);
       const bekleyen = kalemRef.current.filter((k) => !gonderilen.current.has(k.kalemId));
       const istenenler: Record<number, number> = {};
       for (const k of bekleyen) istenenler[k.urunId] = (istenenler[k.urunId] ?? 0) + k.miktar;
+
+      // Onaylanıp listeden çıkan ürünün eksilmesi "yanlış ürün alındı" sayılıp kalan ürünleri engellemesin.
+      for (const id of oncekiIstenen.current)
+        if (!(id in istenenler)) durum.current = tabanSil(durum.current, id);
+      oncekiIstenen.current = Object.keys(istenenler).map(Number);
 
       const yeni = sayimIsle(durum.current, sahne, istenenler);
       durum.current = yeni.durum;
@@ -113,7 +121,7 @@ export function KameraIleToplama({ kalemler, onTeyit, bildir }: {
                   ? `Kamera yalnızca ${satir.gorunen} adet görüyor. Ürünleri birbirine değmeyecek şekilde yerleştirin.`
                   : (satir.alinan ?? 0) > adet
                     ? `Fazla aldınız: ${(satir.alinan ?? 0) - adet} adedini geri koyun.`
-                    : `Alınan: ${satir.alinan ?? 0} / ${adet} · kamerada ${satir.gorunen} adet`}
+                    : `Alınan: ${satir.alinan ?? 0} / ${adet} · kapta ${satir.gorunen} adet`}
             </p>
           </div>
         ))}
@@ -122,6 +130,9 @@ export function KameraIleToplama({ kalemler, onTeyit, bildir }: {
           <p key={id} className="rounded-lg bg-durum-kirmizi/10 px-3 py-2 text-sm text-durum-kirmizi" data-test="yanlis-eksilen">
             ✕ {urunAdi(id)} eksildi; bu siparişte yok, geri koyun.
           </p>
+        ))}
+        {notlar.map((n) => (
+          <p key={n} className="ipucu" data-test="sayim-notu">{n}</p>
         ))}
         {sonuc?.engel && (
           <p className="rounded-lg bg-durum-sari/10 px-3 py-2 text-sm text-durum-sari">

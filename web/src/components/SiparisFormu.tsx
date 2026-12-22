@@ -27,18 +27,22 @@ export function SiparisFormu({ kompakt = false }: { kompakt?: boolean }) {
   const [yukleniyor, setYukleniyor] = useState(false);
   /** urunId → kamerada görülen adet; null: kamera kullanılamıyor. */
   const [kamera, setKamera] = useState<Record<number, number> | null>(null);
+  /** Üst üste duran ürünlerle ilgili sayım notları (ör. "Altta kalan 1 Somun tartıdan sayıldı"). */
+  const [sayimNotlari, setSayimNotlari] = useState<string[]>([]);
   const [kutular, setKutular] = useState<Kutu[]>([]);
 
   useEffect(() => {
     let iptal = false;
     const yokla = async () => {
       const saglik = await vision.saglik().catch(() => null);
-      const tani = saglik?.kareVar && saglik.kameraHazir !== false && !saglik.kameraSorunu && !saglik.sanal
-        ? await vision.tani().catch(() => null)
+      const sahne = saglik?.kareVar && saglik.kameraHazir !== false && !saglik.kameraSorunu && !saglik.sanal
+        ? await vision.sahneSayimi().catch(() => null)
         : null;
       const k = await api.stokDurumu().catch(() => null);
       if (iptal) return;
-      setKamera(tani ? kameraSayimi(tani.tespitler) : null);
+      // El kaptayken ya da tartı oynarken son kesin sayım ekranda kalır.
+      setKamera((o) => (!sahne ? null : sahne.kararli || o === null ? kameraSayimi(sahne) : o));
+      if (!sahne || sahne.kararli) setSayimNotlari(sahne?.uyarilar ?? []);
       if (k) setKutular(k);
     };
     void yokla();
@@ -113,6 +117,9 @@ export function SiparisFormu({ kompakt = false }: { kompakt?: boolean }) {
                 : "ürün görünmüyor"}
             </span>
           </p>
+          {sayimNotlari.map((n) => (
+            <p key={n} className="ipucu mt-1" data-test="sayim-notu">{n}</p>
+          ))}
         </div>
       )}
 

@@ -1,17 +1,12 @@
 import type { Kutu } from "@/types";
-import type { Tespit } from "@/lib/vision";
+import type { SahneSayimi } from "@/lib/vision";
 
 /** Kameranın aynı sayımı bu kadar ardışık okumada görmesi gerekir; el geçişi gibi anlık değişimler yazılmaz. */
 export const KAMERA_STOK_KARARLI_OKUMA = 3;
 
-/** Tanınan tespitleri ürün kimliğine göre sayar. */
-export function kameraSayimi(tespitler: Tespit[]): Record<number, number> {
-  const sayim: Record<number, number> = {};
-  for (const t of tespitler) {
-    if (t.urunId == null || (t.durum && t.durum !== "tanindi")) continue;
-    sayim[t.urunId] = (sayim[t.urunId] ?? 0) + 1;
-  }
-  return sayim;
+/** Sahnedeki adetler: kameranın gördükleri ve altta kalıp tartıdan bulunanlar. */
+export function kameraSayimi(sahne: SahneSayimi): Record<number, number> {
+  return Object.fromEntries(sahne.urunler.map((u) => [u.urunId, u.adet]));
 }
 
 export interface SayimYazimi { bolmeId: number; urunAdi: string; eski: number; yeni: number }
