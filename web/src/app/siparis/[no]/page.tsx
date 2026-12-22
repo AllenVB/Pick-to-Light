@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { ApiHata, api } from "@/lib/api";
@@ -9,6 +9,7 @@ import { useKorumaliSayfa } from "@/hooks/useKorumaliSayfa";
 import { useToast } from "@/components/Toast";
 import { CiftTeyitliToplama } from "@/components/CiftTeyitliToplama";
 import { GeriSayim } from "@/components/GeriSayim";
+import { OnayEkrani } from "@/components/OnayEkrani";
 import { KalemRozeti, OncelikRozeti, RenkRozeti, SiparisRozeti } from "@/components/Rozet";
 import { IskeletKart } from "@/components/Durumlar";
 import type { DogrulamaGecmisi, Kalem, SiparisDetay, TeyitYontemi } from "@/types";
@@ -189,11 +190,19 @@ export default function SiparisDetaySayfasi() {
   const [hata, setHata] = useState<string | null>(null);
   const toast = useToast();
   const [islem, setIslem] = useState(false);
+  /** Tam ekran onay yalnızca sipariş bu ekran açıkken tamamlanınca ve bir kez gösterilir. */
+  const [onayAcik, setOnayAcik] = useState(false);
+  const onayBekliyor = useRef(false);
 
   const yenile = useCallback(async () => {
     try {
       const d = await api.siparisDetay(decodeURIComponent(no));
       setDetay(d);
+      if (d.durum === "Hazirlaniyor" || d.durum === "KismiTamamlandi") onayBekliyor.current = true;
+      else if (d.durum === "Tamamlandi" && onayBekliyor.current) {
+        onayBekliyor.current = false;
+        setOnayAcik(true);
+      }
       // Toplanmış ya da paketlenmiş siparişte paket doğrulama denemeleri de gösterilir.
       if (d.durum === "Tamamlandi" || d.durum === "KismiTamamlandi" || d.durum === "Paketlendi")
         setGecmis(await api.dogrulamaGecmisi(d.siparisNo).catch(() => []));
@@ -331,6 +340,11 @@ export default function SiparisDetaySayfasi() {
             style={{ width: `${yuzde}%` }} />
         </div>
       </section>
+
+      {onayAcik && (
+        <OnayEkrani siparisNo={detay.siparisNo} kalemler={detay.kalemler.filter((k) => k.durum === "Alindi")}
+          onKapat={() => setOnayAcik(false)} />
+      )}
 
       {detay.durum === "Tamamlandi" && (
         <p className="kart border-durum-yesil/50 bg-durum-yesil/10 text-center text-2xl font-extrabold text-durum-yesil"
